@@ -12,6 +12,7 @@
 set -euo pipefail
 
 CONF_FILE="${PG_RAFT_CONF_FILE:-/etc/postgresql/postgresql.conf}"
+ENV_CONF_FILE="/etc/pg_raft/pg_raft_env.conf"
 SELF_NAME="${PG_RAFT_NODE_NAME:-$(hostname)}"
 REPL_USER="${PG_RAFT_REPL_USER:-postgres}"
 REPL_PASSWORD="${PG_RAFT_REPL_PASSWORD:-postgres}"
@@ -21,9 +22,16 @@ parse_peers_spec() {
         printf '%s\n' "$PG_RAFT_PEERS"
         return
     fi
-    if [ -r "$CONF_FILE" ]; then
-        awk -F"'" '/^[[:space:]]*pg_raft\.peers[[:space:]]*=/ { print $2; exit }' "$CONF_FILE"
-    fi
+    local file spec
+    for file in "$ENV_CONF_FILE" "$CONF_FILE"; do
+        if [ -r "$file" ]; then
+            spec="$(awk -F"'" '/^[[:space:]]*pg_raft\.peers[[:space:]]*=/ { print $2; exit }' "$file")"
+            if [ -n "$spec" ]; then
+                printf '%s\n' "$spec"
+                return
+            fi
+        fi
+    done
 }
 
 host_for_id() {

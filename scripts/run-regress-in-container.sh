@@ -30,6 +30,13 @@ trap cleanup EXIT
 
 cd /build
 
+# Copy mounted test sources into /build/test so pg_regress outputs and chown do
+# not touch the host checkout.
+if [ -d /tmp/test_src ]; then
+    rm -rf /build/test
+    cp -a /tmp/test_src /build/test
+fi
+
 # Run standalone C unit tests.
 gcc -Wall -Wextra -Werror -Isrc test/unit/frame_test.c src/frame.c -o /tmp/frame_test
 /tmp/frame_test

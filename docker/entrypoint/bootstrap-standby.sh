@@ -12,9 +12,10 @@ set -euo pipefail
 # Ensure bind-mounted config and raft state directories are writable by postgres
 # while keeping them inspectable and removable from the host.
 prepare_bind_dirs() {
+    local state_dir="${PG_RAFT_STATE_DIR:-/var/lib/pg_raft}"
     if [ "$(id -u)" = "0" ]; then
-        mkdir -p /var/lib/pg_raft /etc/postgresql
-        chmod 0777 /var/lib/pg_raft /etc/postgresql
+        mkdir -p "$state_dir" /etc/postgresql
+        chmod 0777 "$state_dir" /etc/postgresql
     fi
 }
 

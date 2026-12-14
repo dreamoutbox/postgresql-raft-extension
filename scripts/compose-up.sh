@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
-# Build the pg_raft PostgreSQL 18 image and start the 3-node cluster + HAProxy
-# in detached mode.
+# Start the 3-node pg_raft cluster and HAProxy in detached mode using the
+# ghcr.io/dreamoutbox/pg_raft image. Run ./scripts/build-image.sh first when
+# building locally.
 #
 # Usage:
 #   ./scripts/compose-up.sh
@@ -12,4 +13,4 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-docker compose up -d --build "$@"
+docker compose up -d "$@"

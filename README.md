@@ -41,6 +41,7 @@ Prerequisites: Docker (with Compose v2) and `uv` (for integration/soak tests).
 
 ```bash
 # 1. Build the PG18 + pg_raft image and start the 3-node cluster + HAProxy
+./scripts/build-image.sh
 ./scripts/compose-up.sh
 
 # 2. Create the SQL inspection functions on the primary (replicates to standbys)
@@ -95,6 +96,33 @@ Served directly by the `pg_raft` background worker on `pg_raft.http_port` (defau
 | `pg_raft.fence_mode` | `sighup` | `shutdown` | Primary fencing action: `shutdown` (fast `SIGINT` + read-only guard) or `read_only` (`default_transaction_read_only = on` + terminate client backends) |
 | `pg_raft.sync_mode` | `sighup` | `off` | Synchronous replication durability: `off` (async) or `quorum` (`synchronous_standby_names = 'ANY 1 (...)'` + flush-LSN voting) |
 
+## Docker Image Environment Variables
+
+The `ghcr.io/dreamoutbox/pg_raft` image generates `/etc/pg_raft/pg_raft_env.conf` on container startup and uses the following environment variables.
+
+### Raft Configuration (`pg_raft_env.conf`)
+
+| Environment Variable | Default | Maps To | Description |
+|---|---|---|---|
+| `PG_RAFT_NODE_ID` | `1` | `pg_raft.node_id` | Unique numeric Raft node ID for this container (`1..1024`; must match its entry in `PG_RAFT_PEERS`). |
+| `PG_RAFT_PEERS` | `1@pg1:7400,2@pg2:7400,3@pg3:7400` | `pg_raft.peers` | Comma-separated static peer list (`<id>@<host>:<port>`) shared by every node in the cluster. |
+| `PG_RAFT_LISTEN_PORT` | `7400` | `pg_raft.listen_port` | TCP port the `pg_raft` worker binds for inter-node Raft RPCs. |
+| `PG_RAFT_STATE_DIR` | `/var/lib/pg_raft` | `pg_raft.state_dir` | Persistent directory storing Raft term/vote (`meta.dat`), log (`log.dat`), and `status.json`. |
+| `PG_RAFT_ELECTION_TIMEOUT_MS` | `1500` | `pg_raft.election_timeout_ms` | Base Raft election timeout in milliseconds (`100..60000`); leader lease is `2/3` of this value. |
+| `PG_RAFT_HEARTBEAT_MS` | `150` | `pg_raft.heartbeat_ms` | Leader heartbeat interval in milliseconds (`20..10000`). |
+| `PG_RAFT_REPLICATION_CONNINFO` | `host={host} port=5432 user=postgres password=postgres application_name={appname}` | `pg_raft.replication_conninfo` | Template written to `primary_conninfo` on standbys (`{host}` and `{appname}` are substituted automatically). |
+
+### Bootstrap & Rejoin Entrypoint
+
+| Environment Variable | Default | Description |
+|---|---|---|
+| `PG_RAFT_IS_BOOTSTRAP` | `true` | First-boot cluster init mode when `PGDATA` is empty: `true` runs `initdb` as the initial primary; `false` clones `PG_RAFT_BOOTSTRAP_PRIMARY` via `pg_basebackup` as a standby. Ignored once `PGDATA` is initialized. |
+| `PG_RAFT_BOOTSTRAP_PRIMARY` | `""` | Hostname of the initial primary that non-bootstrap nodes (`PG_RAFT_IS_BOOTSTRAP=false`) clone from on first boot. |
+| `PG_RAFT_NODE_NAME` | container `hostname` | Node hostname used as `application_name` during standby bootstrap/rejoin and to skip self when probing peers in `find-leader.sh`. |
+| `PG_RAFT_REPL_USER` | `postgres` | PostgreSQL user used by `bootstrap-standby.sh`, `find-leader.sh`, and `rejoin.sh` (`pg_basebackup` / `pg_rewind` / `psql`). |
+| `PG_RAFT_REPL_PASSWORD` | `postgres` | Password for `PG_RAFT_REPL_USER` during bootstrap, leader discovery, and `pg_rewind`. |
+| `PG_RAFT_CONF_FILE` | `/etc/postgresql/postgresql.conf` | Fallback config file path parsed by `find-leader.sh` if `PG_RAFT_PEERS` and `/etc/pg_raft/pg_raft_env.conf` are unavailable. |
+
 ## Failure Modes & Timings
 
 With default settings (`heartbeat_ms = 150`, `election_timeout_ms = 1500`):
@@ -124,8 +152,8 @@ uv run --project test/integration pytest test/integration
 
 | Script | Purpose |
 |---|---|
-| `scripts/build-image.sh` | Build the `pg-raft-pg18:dev` Docker image |
-| `scripts/compose-up.sh` | Build and start `pg1`, `pg2`, `pg3`, and `haproxy` |
+| `scripts/build-image.sh` | Build the `ghcr.io/dreamoutbox/pg_raft` Docker image |
+| `scripts/compose-up.sh` | Start `pg1`, `pg2`, `pg3`, and `haproxy` via Docker Compose |
 | `scripts/compose-down.sh` | Stop containers (keeps volumes) |
 | `scripts/reset.sh` | Stop containers, wipe Docker volumes, Raft state, and generated `pg_raft.conf` |
 | `scripts/psql.sh <node>` | Open `psql` inside `pg1`, `pg2`, or `pg3` |

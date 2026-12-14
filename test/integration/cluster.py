@@ -56,9 +56,8 @@ def reset_cluster() -> None:
 
 def compose_up(build: bool = True) -> None:
     if build:
-        run_cmd(["./scripts/compose-up.sh"])
-    else:
-        run_cmd(["docker", "compose", "up", "-d"])
+        run_cmd(["./scripts/build-image.sh"])
+    run_cmd(["./scripts/compose-up.sh"])
 
 
 def stop_node(node: str) -> None:
