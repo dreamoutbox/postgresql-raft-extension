@@ -61,14 +61,14 @@ config and raft state are bind-mounted from `./cluster/...` so they can be inspe
   - [x] `test/regress/`: `CREATE EXTENSION`, `version()`, GUC parsing
 - Done when: image builds; bgworker visible in `pg_stat_activity` on all nodes; `scripts/test.sh` passes regress tests.
 
-### Phase 2: Shared memory status + peer TCP transport [STATUS: TODO]
+### Phase 2: Shared memory status + peer TCP transport [STATUS: DONE]
 - Goal: every node keeps live connections to all peers and exposes their state via SQL.
 - Tasks:
-  - [ ] Shared memory struct (LWLock-protected) for node/peer status; `raft.peers()` SRF
-  - [ ] Listener socket + outbound connects, non-blocking, in the `WaitEventSet`; reconnect with backoff
-  - [ ] Frame codec (header: type, length, sender id, term) + PING/PONG
-  - [ ] `test/unit/frame_test.c` (encode/decode, partial reads, oversized frames); wire into `scripts/test.sh`
-- Done when: `SELECT * FROM pg_raft.peers()` shows all peers connected; stopping one container flips it to disconnected and back on restart; unit tests pass.
+  - [x] Shared memory struct (LWLock-protected) for node/peer status; `raft.peers()` SRF
+  - [x] Listener socket + outbound connects, non-blocking, in the `WaitEventSet`; reconnect with backoff
+  - [x] Frame codec (header: type, length, sender id, term) + PING/PONG
+  - [x] `test/unit/frame_test.c` (encode/decode, partial reads, oversized frames); wire into `scripts/test.sh`
+- Done when: `SELECT * FROM raft.peers()` shows all peers connected; stopping one container flips it to disconnected and back on restart; unit tests pass.
 
 ### Phase 3: Raft leader election with durable state [STATUS: TODO]
 - Goal: exactly one Raft leader at a time; re-election when it dies. No PostgreSQL actions yet.

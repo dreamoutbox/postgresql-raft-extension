@@ -3,6 +3,9 @@ OBJS = \
 	src/pg_raft.o \
 	src/peer_config.o \
 	src/guc.o \
+	src/frame.o \
+	src/shmem.o \
+	src/transport.o \
 	src/worker.o
 
 EXTENSION = pg_raft

@@ -8,3 +8,15 @@ CREATE FUNCTION raft.version()
 RETURNS text
 AS 'MODULE_PATHNAME', 'pg_raft_version'
 LANGUAGE C STRICT IMMUTABLE;
+
+CREATE FUNCTION raft.peers(
+    OUT node_id integer,
+    OUT host text,
+    OUT port integer,
+    OUT is_self boolean,
+    OUT connected boolean,
+    OUT last_seen timestamptz
+)
+RETURNS SETOF record
+AS 'MODULE_PATHNAME', 'pg_raft_peers'
+LANGUAGE C STRICT VOLATILE;

@@ -20,6 +20,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
+cd /build
+
+# Run standalone C unit tests.
+gcc -Wall -Wextra -Werror -Isrc test/unit/frame_test.c src/frame.c -o /tmp/frame_test
+/tmp/frame_test
+
 rm -rf "$PGDATA_DIR" "$STATE_DIR"
 mkdir -p "$PGDATA_DIR" "$STATE_DIR"
 chown -R postgres:postgres "$PGDATA_DIR" "$STATE_DIR" /build
@@ -47,7 +53,6 @@ EOF
 
 gosu postgres pg_ctl -D "$PGDATA_DIR" -l /tmp/pg_regress.log -w start
 
-cd /build
 if ! gosu postgres make installcheck PGUSER=postgres; then
     echo "--- regression.diffs ---" >&2
     cat /build/test/regress/regression.diffs >&2 || true
