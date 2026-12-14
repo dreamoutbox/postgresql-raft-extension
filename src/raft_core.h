@@ -124,6 +124,9 @@ void		pg_raft_core_set_prevote(PgRaftCore *raft, bool enabled);
 /* Override the next election deadline (e.g. bootstrap primary priority). */
 void		pg_raft_core_set_election_deadline(PgRaftCore *raft, int64_t deadline_ms);
 
+/* Configure bootstrap priority so an existing primary elects faster than standbys. */
+void		pg_raft_core_set_bootstrap_primary(PgRaftCore *raft, bool is_primary, int64_t now_ms);
+
 /* Advance timers (election timeout / leader heartbeats). */
 void		pg_raft_core_tick(PgRaftCore *raft, int64_t now_ms);
 

@@ -3,7 +3,6 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
@@ -18,6 +17,7 @@
 #include "utils/timestamp.h"
 #include "utils/wait_event.h"
 
+#include "dns.h"
 #include "guc.h"
 #include "shmem.h"
 #include "transport.h"
@@ -27,6 +27,9 @@
 #define PG_RAFT_BACKOFF_INITIAL_MS 200
 #define PG_RAFT_BACKOFF_MAX_MS 2000
 #define PG_RAFT_LISTEN_BACKLOG 32
+#define PG_RAFT_DNS_PORT 53u
+#define PG_RAFT_DNS_TIMEOUT_MS 300
+#define PG_RAFT_MAX_CACHED_FAILURES 3
 
 typedef enum PgRaftConnState
 {
@@ -39,7 +42,8 @@ typedef enum PgRaftEventKind
 {
 	PG_RAFT_EV_LISTEN = 1,
 	PG_RAFT_EV_OUTBOUND,
-	PG_RAFT_EV_INBOUND
+	PG_RAFT_EV_INBOUND,
+	PG_RAFT_EV_DNS
 } PgRaftEventKind;
 
 typedef struct PgRaftEventTag
@@ -64,6 +68,12 @@ typedef struct PgRaftPeerConn
 {
 	PgRaftPeerConfig config;
 	PgRaftConn	out_conn;
+	bool		has_cached_addr;
+	struct in_addr cached_addr;
+	int			connect_failures;
+	int			dns_fd;
+	uint16_t	dns_txid;
+	int64_t		dns_deadline_ms;
 	int			backoff_ms;
 	int64_t		next_connect_ms;
 	int64_t		last_seen_ms;
@@ -76,6 +86,7 @@ struct PgRaftTransport
 	int			self_id;
 	int			listen_fd;
 	int			peer_count;
+	uint16_t	dns_txid_seq;
 	PgRaftPeerConn peers[PG_RAFT_MAX_PEERS];
 	PgRaftConn	inbound[PG_RAFT_MAX_INBOUND];
 	PgRaftFrameCallback on_frame;
@@ -86,6 +97,7 @@ struct PgRaftTransport
 	PgRaftEventTag listen_tag;
 	PgRaftEventTag out_tags[PG_RAFT_MAX_PEERS];
 	PgRaftEventTag in_tags[PG_RAFT_MAX_INBOUND];
+	PgRaftEventTag dns_tags[PG_RAFT_MAX_PEERS];
 };
 
 int64_t
@@ -132,6 +144,18 @@ conn_reset(PgRaftConn *conn)
 	conn->tx_len = 0;
 }
 
+static void
+dns_reset(PgRaftTransport *t, PgRaftPeerConn *p)
+{
+	if (p->dns_fd >= 0)
+	{
+		close(p->dns_fd);
+		p->dns_fd = -1;
+		p->dns_deadline_ms = 0;
+		t->wes_dirty = true;
+	}
+}
+
 static PgRaftPeerConn *
 find_peer(PgRaftTransport *t, int node_id)
 {
@@ -172,6 +196,18 @@ mark_peer_disconnected(PgRaftTransport *t, PgRaftPeerConn *p)
 		p->connected = false;
 		pg_raft_shmem_update_peer(p->config.node_id, false, false, 0, false, false);
 		ereport(LOG, (errmsg("pg_raft: peer %d disconnected", p->config.node_id)));
+	}
+}
+
+static void
+schedule_backoff(PgRaftPeerConn *p, int64_t now_ms)
+{
+	p->next_connect_ms = now_ms + p->backoff_ms;
+	if (p->backoff_ms < PG_RAFT_BACKOFF_MAX_MS)
+	{
+		p->backoff_ms *= 2;
+		if (p->backoff_ms > PG_RAFT_BACKOFF_MAX_MS)
+			p->backoff_ms = PG_RAFT_BACKOFF_MAX_MS;
 	}
 }
 
@@ -219,13 +255,14 @@ close_outbound(PgRaftTransport *t, PgRaftPeerConn *p, int64_t now_ms)
 	conn_reset(&p->out_conn);
 	t->wes_dirty = true;
 
-	p->next_connect_ms = now_ms + p->backoff_ms;
-	if (p->backoff_ms < PG_RAFT_BACKOFF_MAX_MS)
+	p->connect_failures++;
+	if (p->connect_failures >= PG_RAFT_MAX_CACHED_FAILURES)
 	{
-		p->backoff_ms *= 2;
-		if (p->backoff_ms > PG_RAFT_BACKOFF_MAX_MS)
-			p->backoff_ms = PG_RAFT_BACKOFF_MAX_MS;
+		p->has_cached_addr = false;
+		p->connect_failures = 0;
 	}
+
+	schedule_backoff(p, now_ms);
 
 	if (!peer_has_any_socket(t, p->config.node_id))
 		mark_peer_disconnected(t, p);
@@ -305,30 +342,15 @@ create_listen_socket(int port)
 }
 
 static void
-start_outbound_connect(PgRaftTransport *t, PgRaftPeerConn *p, int64_t now_ms)
+connect_to_addr(PgRaftTransport *t, PgRaftPeerConn *p, struct in_addr ip, int64_t now_ms)
 {
-	struct addrinfo hints;
-	struct addrinfo *res = NULL;
-	char		port_str[16];
-	int			fd = -1;
+	struct sockaddr_in addr;
+	int			fd;
 	int			rc;
 
-	memset(&hints, 0, sizeof(hints));
-	hints.ai_family = AF_INET;
-	hints.ai_socktype = SOCK_STREAM;
-
-	snprintf(port_str, sizeof(port_str), "%d", p->config.port);
-	rc = getaddrinfo(p->config.host, port_str, &hints, &res);
-	if (rc != 0 || res == NULL)
-	{
-		close_outbound(t, p, now_ms);
-		return;
-	}
-
-	fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+	fd = socket(AF_INET, SOCK_STREAM, 0);
 	if (fd < 0)
 	{
-		freeaddrinfo(res);
 		close_outbound(t, p, now_ms);
 		return;
 	}
@@ -336,16 +358,18 @@ start_outbound_connect(PgRaftTransport *t, PgRaftPeerConn *p, int64_t now_ms)
 	if (!set_socket_nonblocking(fd))
 	{
 		close(fd);
-		freeaddrinfo(res);
 		close_outbound(t, p, now_ms);
 		return;
 	}
 
 	configure_tcp_socket(fd);
 
-	rc = connect(fd, res->ai_addr, res->ai_addrlen);
-	freeaddrinfo(res);
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_addr = ip;
+	addr.sin_port = htons((uint16_t) p->config.port);
 
+	rc = connect(fd, (struct sockaddr *) &addr, sizeof(addr));
 	if (rc == 0)
 	{
 		p->out_conn.fd = fd;
@@ -353,6 +377,7 @@ start_outbound_connect(PgRaftTransport *t, PgRaftPeerConn *p, int64_t now_ms)
 		p->out_conn.peer_id = p->config.node_id;
 		p->out_conn.last_rx_ms = now_ms;
 		p->backoff_ms = PG_RAFT_BACKOFF_INITIAL_MS;
+		p->connect_failures = 0;
 		p->last_ping_ms = now_ms;
 		t->wes_dirty = true;
 		(void) conn_enqueue_frame(t, &p->out_conn, PG_RAFT_FRAME_PING, 0, NULL, 0);
@@ -370,6 +395,112 @@ start_outbound_connect(PgRaftTransport *t, PgRaftPeerConn *p, int64_t now_ms)
 
 	close(fd);
 	close_outbound(t, p, now_ms);
+}
+
+static void
+start_async_dns_lookup(PgRaftTransport *t, PgRaftPeerConn *p, int64_t now_ms)
+{
+	struct in_addr ns;
+	struct sockaddr_in ns_addr;
+	uint8_t		pkt[256];
+	size_t		pkt_len = 0;
+	int			fd;
+
+	if (!pg_raft_dns_read_nameserver(&ns))
+	{
+		schedule_backoff(p, now_ms);
+		return;
+	}
+
+	t->dns_txid_seq++;
+	if (t->dns_txid_seq == 0)
+		t->dns_txid_seq = 1;
+	p->dns_txid = t->dns_txid_seq;
+
+	if (!pg_raft_dns_build_query(p->config.host, p->dns_txid, pkt, sizeof(pkt), &pkt_len))
+	{
+		schedule_backoff(p, now_ms);
+		return;
+	}
+
+	fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd < 0)
+	{
+		schedule_backoff(p, now_ms);
+		return;
+	}
+
+	if (!set_socket_nonblocking(fd))
+	{
+		close(fd);
+		schedule_backoff(p, now_ms);
+		return;
+	}
+
+	memset(&ns_addr, 0, sizeof(ns_addr));
+	ns_addr.sin_family = AF_INET;
+	ns_addr.sin_addr = ns;
+	ns_addr.sin_port = htons(PG_RAFT_DNS_PORT);
+
+	if (sendto(fd, pkt, pkt_len, 0, (struct sockaddr *) &ns_addr, sizeof(ns_addr)) < 0)
+	{
+		close(fd);
+		schedule_backoff(p, now_ms);
+		return;
+	}
+
+	p->dns_fd = fd;
+	p->dns_deadline_ms = now_ms + PG_RAFT_DNS_TIMEOUT_MS;
+	t->wes_dirty = true;
+}
+
+static void
+handle_dns_response(PgRaftTransport *t, PgRaftPeerConn *p, int64_t now_ms)
+{
+	uint8_t		buf[512];
+	ssize_t		n;
+	struct in_addr ip;
+
+	if (p->dns_fd < 0)
+		return;
+
+	n = recv(p->dns_fd, buf, sizeof(buf), 0);
+	dns_reset(t, p);
+
+	if (n > 0 && pg_raft_dns_parse_response(buf, (size_t) n, p->dns_txid, &ip))
+	{
+		p->cached_addr = ip;
+		p->has_cached_addr = true;
+		p->connect_failures = 0;
+		connect_to_addr(t, p, ip, now_ms);
+		return;
+	}
+
+	schedule_backoff(p, now_ms);
+}
+
+static void
+start_outbound_connect(PgRaftTransport *t, PgRaftPeerConn *p, int64_t now_ms)
+{
+	if (!p->has_cached_addr)
+	{
+		struct in_addr ip;
+
+		if (pg_raft_dns_resolve_local(p->config.host, &ip))
+		{
+			p->cached_addr = ip;
+			p->has_cached_addr = true;
+		}
+	}
+
+	if (p->has_cached_addr)
+	{
+		connect_to_addr(t, p, p->cached_addr, now_ms);
+		return;
+	}
+
+	if (p->dns_fd < 0)
+		start_async_dns_lookup(t, p, now_ms);
 }
 
 static void
@@ -427,6 +558,23 @@ accept_inbound_connections(PgRaftTransport *t, int64_t now_ms)
 }
 
 static void
+cache_peer_ip_from_socket(PgRaftPeerConn *peer, int fd)
+{
+	struct sockaddr_in sa;
+	socklen_t	len = sizeof(sa);
+
+	if (peer == NULL || fd < 0)
+		return;
+
+	if (getpeername(fd, (struct sockaddr *) &sa, &len) == 0 && sa.sin_family == AF_INET)
+	{
+		peer->cached_addr = sa.sin_addr;
+		peer->has_cached_addr = true;
+		peer->connect_failures = 0;
+	}
+}
+
+static void
 handle_decoded_frame(PgRaftTransport *t,
 					 PgRaftConn *conn,
 					 const PgRaftFrameHeader *hdr,
@@ -436,7 +584,10 @@ handle_decoded_frame(PgRaftTransport *t,
 	PgRaftPeerConn *peer = find_peer(t, hdr->sender_id);
 
 	if (conn->peer_id == 0 && hdr->sender_id > 0)
+	{
 		conn->peer_id = hdr->sender_id;
+		cache_peer_ip_from_socket(peer, conn->fd);
+	}
 
 	if (peer != NULL)
 	{
@@ -556,6 +707,7 @@ finish_outbound_connect(PgRaftTransport *t, PgRaftPeerConn *p, int64_t now_ms)
 	p->out_conn.state = PG_RAFT_CONN_CONNECTED;
 	p->out_conn.last_rx_ms = now_ms;
 	p->backoff_ms = PG_RAFT_BACKOFF_INITIAL_MS;
+	p->connect_failures = 0;
 	p->last_ping_ms = now_ms;
 	t->wes_dirty = true;
 	(void) conn_enqueue_frame(t, &p->out_conn, PG_RAFT_FRAME_PING, 0, NULL, 0);
@@ -564,7 +716,7 @@ finish_outbound_connect(PgRaftTransport *t, PgRaftPeerConn *p, int64_t now_ms)
 static void
 rebuild_wait_event_set(PgRaftTransport *t)
 {
-	int			max_events = 3 + PG_RAFT_MAX_PEERS + PG_RAFT_MAX_INBOUND;
+	int			max_events = 3 + (PG_RAFT_MAX_PEERS * 2) + PG_RAFT_MAX_INBOUND;
 
 	if (t->wes != NULL)
 	{
@@ -587,6 +739,13 @@ rebuild_wait_event_set(PgRaftTransport *t)
 	{
 		PgRaftConn *c = &t->peers[i].out_conn;
 		uint32		ev = 0;
+
+		if (t->peers[i].dns_fd >= 0)
+		{
+			t->dns_tags[i].kind = PG_RAFT_EV_DNS;
+			t->dns_tags[i].index = i;
+			AddWaitEventToSet(t->wes, WL_SOCKET_READABLE, t->peers[i].dns_fd, NULL, &t->dns_tags[i]);
+		}
 
 		if (c->fd < 0)
 			continue;
@@ -636,8 +795,18 @@ maintain_peers(PgRaftTransport *t, int64_t now_ms)
 		if (p->config.node_id == t->self_id)
 			continue;
 
-		if (p->out_conn.state == PG_RAFT_CONN_DISCONNECTED && now_ms >= p->next_connect_ms)
+		if (p->dns_fd >= 0 && now_ms >= p->dns_deadline_ms)
+		{
+			dns_reset(t, p);
+			schedule_backoff(p, now_ms);
+		}
+
+		if (p->out_conn.state == PG_RAFT_CONN_DISCONNECTED &&
+			p->dns_fd < 0 &&
+			now_ms >= p->next_connect_ms)
+		{
 			start_outbound_connect(t, p, now_ms);
+		}
 
 		if (p->out_conn.state == PG_RAFT_CONN_CONNECTED &&
 			now_ms - p->last_ping_ms >= pg_raft_heartbeat_ms)
@@ -668,6 +837,7 @@ pg_raft_transport_create(int self_id,
 	t->self_id = self_id;
 	t->listen_fd = -1;
 	t->peer_count = (peer_count > PG_RAFT_MAX_PEERS) ? PG_RAFT_MAX_PEERS : peer_count;
+	t->dns_txid_seq = (uint16_t) (self_id * 100);
 	t->on_frame = on_frame;
 	t->cb_ctx = cb_ctx;
 	t->wes_dirty = true;
@@ -675,6 +845,7 @@ pg_raft_transport_create(int self_id,
 	for (int i = 0; i < PG_RAFT_MAX_PEERS; i++)
 	{
 		t->peers[i].out_conn.fd = -1;
+		t->peers[i].dns_fd = -1;
 		t->peers[i].backoff_ms = PG_RAFT_BACKOFF_INITIAL_MS;
 	}
 
@@ -720,7 +891,10 @@ pg_raft_transport_destroy(PgRaftTransport *t)
 	}
 
 	for (int i = 0; i < t->peer_count; i++)
+	{
+		dns_reset(t, &t->peers[i]);
 		conn_reset(&t->peers[i].out_conn);
+	}
 
 	for (int i = 0; i < PG_RAFT_MAX_INBOUND; i++)
 		conn_reset(&t->inbound[i]);
@@ -745,7 +919,6 @@ pg_raft_transport_send(PgRaftTransport *t,
 	if (p != NULL && p->out_conn.state == PG_RAFT_CONN_CONNECTED)
 		return conn_enqueue_frame(t, &p->out_conn, type, term, payload, payload_len);
 
-	/* Fallback to an active inbound connection from dest_node_id if outbound is reconnecting. */
 	for (int i = 0; i < PG_RAFT_MAX_INBOUND; i++)
 	{
 		if (t->inbound[i].state == PG_RAFT_CONN_CONNECTED &&
@@ -795,6 +968,12 @@ pg_raft_transport_poll(PgRaftTransport *t, int timeout_ms)
 		if (tag->kind == PG_RAFT_EV_LISTEN)
 		{
 			accept_inbound_connections(t, now_ms);
+			continue;
+		}
+
+		if (tag->kind == PG_RAFT_EV_DNS)
+		{
+			handle_dns_response(t, &t->peers[tag->index], now_ms);
 			continue;
 		}
 

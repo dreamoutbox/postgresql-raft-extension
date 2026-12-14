@@ -4,7 +4,9 @@ OBJS = \
 	src/peer_config.o \
 	src/guc.o \
 	src/frame.o \
+	src/dns.o \
 	src/storage.o \
+	src/wal_position.o \
 	src/raft_core.o \
 	src/shmem.o \
 	src/transport.o \

@@ -4,10 +4,12 @@
 #include <string.h>
 
 #include "access/xlog.h"
+#include "access/xlogrecovery.h"
 
 #include "raft_glue.h"
 #include "shmem.h"
 #include "storage.h"
+#include "wal_position.h"
 
 #define PG_RAFT_STATUS_FLUSH_MS 1000
 #define PG_RAFT_VOTE_REQ_WIRE_SIZE 42u
@@ -251,6 +253,71 @@ cb_on_apply(const PgRaftLogEntry *entry, void *ctx)
 }
 
 static void
+read_local_wal_position(PgRaftWalPosition *out)
+{
+	TimeLineID	tli = 0;
+
+	if (!RecoveryInProgress())
+	{
+		out->is_primary = true;
+		out->lsn = (uint64_t) GetFlushRecPtr(&tli);
+		out->timeline = (uint32_t) tli;
+	}
+	else
+	{
+		out->is_primary = false;
+		out->lsn = (uint64_t) GetXLogReplayRecPtr(&tli);
+		out->timeline = (uint32_t) tli;
+	}
+}
+
+static void
+cb_fill_vote_req(PgRaftVoteReq *req, void *ctx)
+{
+	PgRaftWalPosition pos;
+
+	(void) ctx;
+	read_local_wal_position(&pos);
+	req->is_primary = pos.is_primary;
+	req->timeline = pos.timeline;
+	req->wal_lsn = pos.lsn;
+}
+
+static bool
+cb_check_vote_eligibility(const PgRaftVoteReq *req, void *ctx)
+{
+	PgRaftGlue *glue = (PgRaftGlue *) ctx;
+	PgRaftWalPosition candidate;
+	PgRaftWalPosition voter;
+	bool		ok;
+
+	candidate.is_primary = req->is_primary;
+	candidate.timeline = req->timeline;
+	candidate.lsn = req->wal_lsn;
+
+	read_local_wal_position(&voter);
+	ok = pg_raft_wal_position_eligible(&candidate, &voter);
+	if (!ok)
+	{
+		ereport(LOG,
+				(errmsg("pg_raft: node %d rejected %s from candidate %d "
+						"(cand primary=%d tli=%u lsn=%X/%08X vs local primary=%d tli=%u lsn=%X/%08X)",
+						glue->self_id,
+						req->is_prevote ? "prevote" : "vote",
+						req->candidate_id,
+						candidate.is_primary ? 1 : 0,
+						candidate.timeline,
+						(uint32) (candidate.lsn >> 32),
+						(uint32) (candidate.lsn & 0xFFFFFFFFu),
+						voter.is_primary ? 1 : 0,
+						voter.timeline,
+						(uint32) (voter.lsn >> 32),
+						(uint32) (voter.lsn & 0xFFFFFFFFu))));
+	}
+	return ok;
+}
+
+static void
 cb_on_state_change(PgRaftRole role, uint64_t term, int32_t leader_id, void *ctx)
 {
 	PgRaftGlue *glue = (PgRaftGlue *) ctx;
@@ -304,6 +371,8 @@ pg_raft_glue_create(int self_id,
 	cb.persist_log = cb_persist_log;
 	cb.on_apply = cb_on_apply;
 	cb.on_state_change = cb_on_state_change;
+	cb.fill_vote_req = cb_fill_vote_req;
+	cb.check_vote_eligibility = cb_check_vote_eligibility;
 
 	glue->core = pg_raft_core_create(self_id, peer_ids, peer_count,
 									 election_timeout_ms, heartbeat_ms,
@@ -313,6 +382,9 @@ pg_raft_glue_create(int self_id,
 		free(glue);
 		return NULL;
 	}
+
+	pg_raft_core_set_prevote(glue->core, true);
+	pg_raft_core_set_bootstrap_primary(glue->core, !RecoveryInProgress(), now_ms);
 
 	st = pg_raft_storage_load_meta(state_dir, &meta);
 	if (st != PG_RAFT_STORAGE_OK)

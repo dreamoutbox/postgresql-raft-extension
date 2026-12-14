@@ -40,6 +40,7 @@ struct PgRaftCore
 
 	bool		prevote_enabled;
 	bool		in_prevote;
+	bool		bootstrap_primary;
 
 	PgRaftCallbacks cb;
 	void	   *cb_ctx;
@@ -79,8 +80,20 @@ static void
 reset_election_deadline(PgRaftCore *raft, int64_t now_ms)
 {
 	int64_t		base = raft->election_timeout_ms;
-	int64_t		jitter = (base > 1) ? (int64_t) (next_rand(raft) % (uint64_t) base) : 0;
+	int64_t		jitter;
 
+	if (raft->bootstrap_primary && raft->leader_id == 0)
+	{
+		base = base / 3;
+		if (base < 150)
+			base = 150;
+	}
+	else if (!raft->bootstrap_primary && raft->current_term == 0 && raft->leader_id == 0)
+	{
+		base = base * 2;
+	}
+
+	jitter = (base > 1) ? (int64_t) (next_rand(raft) % (uint64_t) base) : 0;
 	raft->election_deadline_ms = now_ms + base + jitter;
 }
 
@@ -504,6 +517,16 @@ pg_raft_core_set_election_deadline(PgRaftCore *raft, int64_t deadline_ms)
 }
 
 void
+pg_raft_core_set_bootstrap_primary(PgRaftCore *raft, bool is_primary, int64_t now_ms)
+{
+	if (raft == NULL)
+		return;
+	raft->bootstrap_primary = is_primary;
+	if (raft->role == PG_RAFT_ROLE_FOLLOWER && raft->leader_id == 0)
+		reset_election_deadline(raft, now_ms);
+}
+
+void
 pg_raft_core_tick(PgRaftCore *raft, int64_t now_ms)
 {
 	if (raft == NULL)
@@ -550,9 +573,10 @@ pg_raft_core_handle_vote_req(PgRaftCore *raft, int sender_id,
 	 */
 	if (req->is_prevote)
 	{
-		bool		leader_recent = (raft->leader_id != 0) &&
-		(raft->last_leader_contact_ms > 0) &&
-		((now_ms - raft->last_leader_contact_ms) < raft->election_timeout_ms);
+		bool		leader_recent = (raft->role == PG_RAFT_ROLE_LEADER) ||
+		((raft->leader_id != 0) &&
+		 (raft->last_leader_contact_ms > 0) &&
+		 ((now_ms - raft->last_leader_contact_ms) < raft->election_timeout_ms));
 
 		if (leader_recent || req->term < raft->current_term)
 		{

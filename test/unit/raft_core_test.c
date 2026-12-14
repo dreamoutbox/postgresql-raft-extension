@@ -13,6 +13,7 @@ typedef struct SimNode
 	SimCluster *cluster;
 	int			id;
 	bool		alive;
+	bool		partitioned;
 	PgRaftCore *core;
 	uint64_t	applied_count;
 } SimNode;
@@ -34,13 +35,19 @@ find_sim_node(SimCluster *c, int id)
 	return NULL;
 }
 
+static bool
+can_deliver(const SimNode *src, const SimNode *dst)
+{
+	return dst != NULL && dst->alive && !src->partitioned && !dst->partitioned;
+}
+
 static void
 sim_send_vote_req(int dest_id, const PgRaftVoteReq *req, void *ctx)
 {
 	SimNode    *src = (SimNode *) ctx;
 	SimNode    *dst = find_sim_node(src->cluster, dest_id);
 
-	if (dst != NULL && dst->alive)
+	if (can_deliver(src, dst))
 		pg_raft_core_handle_vote_req(dst->core, src->id, req, src->cluster->now_ms);
 }
 
@@ -50,7 +57,7 @@ sim_send_vote_resp(int dest_id, const PgRaftVoteResp *resp, void *ctx)
 	SimNode    *src = (SimNode *) ctx;
 	SimNode    *dst = find_sim_node(src->cluster, dest_id);
 
-	if (dst != NULL && dst->alive)
+	if (can_deliver(src, dst))
 		pg_raft_core_handle_vote_resp(dst->core, src->id, resp, src->cluster->now_ms);
 }
 
@@ -60,7 +67,7 @@ sim_send_append_req(int dest_id, const PgRaftAppendReq *req, void *ctx)
 	SimNode    *src = (SimNode *) ctx;
 	SimNode    *dst = find_sim_node(src->cluster, dest_id);
 
-	if (dst != NULL && dst->alive)
+	if (can_deliver(src, dst))
 		pg_raft_core_handle_append_req(dst->core, src->id, req, src->cluster->now_ms);
 }
 
@@ -70,7 +77,7 @@ sim_send_append_resp(int dest_id, const PgRaftAppendResp *resp, void *ctx)
 	SimNode    *src = (SimNode *) ctx;
 	SimNode    *dst = find_sim_node(src->cluster, dest_id);
 
-	if (dst != NULL && dst->alive)
+	if (can_deliver(src, dst))
 		pg_raft_core_handle_append_resp(dst->core, src->id, resp, src->cluster->now_ms);
 }
 
@@ -191,6 +198,47 @@ main(void)
 	step_cluster(&cluster, 500);
 	assert(!pg_raft_core_quorum_alive(find_sim_node(&cluster, new_leader_id)->core,
 									  cluster.now_ms, 400));
+
+	for (int i = 0; i < SIM_NODES; i++)
+		pg_raft_core_destroy(cluster.nodes[i].core);
+
+	/* Test Pre-Vote: a partitioned follower rejoining must not increment term or disrupt leader. */
+	memset(&cluster, 0, sizeof(cluster));
+	cluster.now_ms = 5000;
+	for (int i = 0; i < SIM_NODES; i++)
+	{
+		cluster.nodes[i].cluster = &cluster;
+		cluster.nodes[i].id = peer_ids[i];
+		cluster.nodes[i].alive = true;
+		cluster.nodes[i].core = pg_raft_core_create(peer_ids[i], peer_ids, SIM_NODES,
+													500, 100, cluster.now_ms,
+													&cb, &cluster.nodes[i]);
+		pg_raft_core_set_prevote(cluster.nodes[i].core, true);
+	}
+
+	for (int step = 0; step < 60 && count_leaders(&cluster, &leader_id) == 0; step++)
+		step_cluster(&cluster, 50);
+	assert(count_leaders(&cluster, &leader_id) == 1);
+	first_term = pg_raft_core_term(find_sim_node(&cluster, leader_id)->core);
+
+	int			isolated_id = (leader_id == 1) ? 2 : 1;
+
+	/* Partition isolated_id while leader + remaining follower keep exchanging heartbeats. */
+	find_sim_node(&cluster, isolated_id)->partitioned = true;
+	for (int step = 0; step < 50; step++)
+		step_cluster(&cluster, 50);
+
+	/* Isolated node must NOT have incremented its term during Pre-Vote! */
+	assert(pg_raft_core_term(find_sim_node(&cluster, isolated_id)->core) == first_term);
+
+	/* Heal partition: leader and term must remain unchanged! */
+	find_sim_node(&cluster, isolated_id)->partitioned = false;
+	for (int step = 0; step < 10; step++)
+		step_cluster(&cluster, 50);
+
+	assert(count_leaders(&cluster, &new_leader_id) == 1);
+	assert(new_leader_id == leader_id);
+	assert(pg_raft_core_term(find_sim_node(&cluster, leader_id)->core) == first_term);
 
 	for (int i = 0; i < SIM_NODES; i++)
 		pg_raft_core_destroy(cluster.nodes[i].core);

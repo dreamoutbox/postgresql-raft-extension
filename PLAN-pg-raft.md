@@ -81,12 +81,12 @@ config and raft state are bind-mounted from `./cluster/...` so they can be inspe
   - [x] `test/integration/` scaffold (pytest via `uv`): `test_election.py` — single leader, `docker stop` leader -> new leader within 2 × election timeout, term persists across restart
 - Done when: integration election test and unit tests pass; `cluster/nodeN/raft/status.json` reflects role/term.
 
-### Phase 4: WAL-aware voting [STATUS: TODO]
+### Phase 4: WAL-aware voting [STATUS: DONE]
 - Goal: only the most up-to-date node (by WAL) can win, and an existing healthy primary is preferred.
 - Tasks:
-  - [ ] Add candidate `(is_primary, timeline, flush/replay LSN)` to RequestVote; voter rejects if candidate is behind its own position (patch/extend vote check in vendored lib)
-  - [ ] Pre-vote (or equivalent) so a partitioned node rejoining does not disrupt a stable leader
-  - [ ] Bootstrap: current primary uses a shorter initial election timeout
+  - [x] Add candidate `(is_primary, timeline, flush/replay LSN)` to RequestVote; voter rejects if candidate is behind its own position (patch/extend vote check in vendored lib)
+  - [x] Pre-vote (or equivalent) so a partitioned node rejoining does not disrupt a stable leader
+  - [x] Bootstrap: current primary uses a shorter initial election timeout
 - Done when: integration test — on fresh cluster start pg1 (the primary) becomes leader; a lagging standby (replay paused) never wins an election.
 
 ### Phase 5: Promote on leadership, follow on leader change [STATUS: TODO]
