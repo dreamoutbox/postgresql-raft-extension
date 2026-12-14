@@ -20,3 +20,17 @@ CREATE FUNCTION raft.peers(
 RETURNS SETOF record
 AS 'MODULE_PATHNAME', 'pg_raft_peers'
 LANGUAGE C STRICT VOLATILE;
+
+CREATE FUNCTION raft.status(
+    OUT node_id integer,
+    OUT role text,
+    OUT term bigint,
+    OUT voted_for integer,
+    OUT leader_id integer,
+    OUT commit_index bigint,
+    OUT last_log_index bigint,
+    OUT last_log_term bigint
+)
+RETURNS record
+AS 'MODULE_PATHNAME', 'pg_raft_status'
+LANGUAGE C STRICT VOLATILE;

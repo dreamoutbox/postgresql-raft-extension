@@ -1,0 +1,498 @@
+#include "postgres.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "access/xlog.h"
+
+#include "raft_glue.h"
+#include "shmem.h"
+#include "storage.h"
+
+#define PG_RAFT_STATUS_FLUSH_MS 1000
+#define PG_RAFT_VOTE_REQ_WIRE_SIZE 42u
+#define PG_RAFT_VOTE_RESP_WIRE_SIZE 10u
+#define PG_RAFT_APPEND_HDR_WIRE_SIZE 40u
+#define PG_RAFT_APPEND_RESP_WIRE_SIZE 17u
+#define PG_RAFT_RPC_BUF_SIZE 8192u
+
+struct PgRaftGlue
+{
+	int			self_id;
+	char		state_dir[256];
+	PgRaftCore *core;
+	PgRaftTransport *transport;
+	int64_t		last_status_flush_ms;
+	char		last_action[PG_RAFT_MSG_MAX];
+	char		last_error[PG_RAFT_MSG_MAX];
+};
+
+static void
+put_be32(uint8_t *dst, uint32_t v)
+{
+	dst[0] = (uint8_t) ((v >> 24) & 0xFFu);
+	dst[1] = (uint8_t) ((v >> 16) & 0xFFu);
+	dst[2] = (uint8_t) ((v >> 8) & 0xFFu);
+	dst[3] = (uint8_t) (v & 0xFFu);
+}
+
+static void
+put_be64(uint8_t *dst, uint64_t v)
+{
+	put_be32(dst, (uint32_t) (v >> 32));
+	put_be32(dst + 4, (uint32_t) (v & 0xFFFFFFFFu));
+}
+
+static uint32_t
+get_be32(const uint8_t *src)
+{
+	return ((uint32_t) src[0] << 24) |
+		((uint32_t) src[1] << 16) |
+		((uint32_t) src[2] << 8) |
+		(uint32_t) src[3];
+}
+
+static uint64_t
+get_be64(const uint8_t *src)
+{
+	return ((uint64_t) get_be32(src) << 32) | (uint64_t) get_be32(src + 4);
+}
+
+static void
+publish_state(PgRaftGlue *glue, int64_t now_ms)
+{
+	PgRaftNodeState st;
+	PgRaftStatusSnapshot snap;
+	bool		in_rec = RecoveryInProgress();
+
+	memset(&st, 0, sizeof(st));
+	st.node_id = glue->self_id;
+	st.role = pg_raft_core_role(glue->core);
+	st.term = pg_raft_core_term(glue->core);
+	st.voted_for = pg_raft_core_voted_for(glue->core);
+	st.leader_id = pg_raft_core_leader_id(glue->core);
+	st.commit_index = pg_raft_core_commit_index(glue->core);
+	st.last_log_index = pg_raft_core_last_log_index(glue->core);
+	st.last_log_term = pg_raft_core_last_log_term(glue->core);
+	st.in_recovery = in_rec;
+	strlcpy(st.last_action, glue->last_action, sizeof(st.last_action));
+	strlcpy(st.last_error, glue->last_error, sizeof(st.last_error));
+
+	pg_raft_shmem_set_state(&st);
+
+	memset(&snap, 0, sizeof(snap));
+	snap.node_id = st.node_id;
+	snap.role = pg_raft_role_name(st.role);
+	snap.term = st.term;
+	snap.voted_for = st.voted_for;
+	snap.leader_id = st.leader_id;
+	snap.commit_index = st.commit_index;
+	snap.last_log_index = st.last_log_index;
+	snap.last_log_term = st.last_log_term;
+	snap.in_recovery = st.in_recovery;
+	snap.last_action = st.last_action;
+	snap.last_error = st.last_error;
+
+	(void) pg_raft_storage_write_status_json(glue->state_dir, &snap);
+	glue->last_status_flush_ms = now_ms;
+}
+
+static void
+cb_send_vote_req(int dest_id, const PgRaftVoteReq *req, void *ctx)
+{
+	PgRaftGlue *glue = (PgRaftGlue *) ctx;
+	uint8_t		buf[PG_RAFT_VOTE_REQ_WIRE_SIZE];
+
+	if (glue->transport == NULL)
+		return;
+
+	put_be64(buf + 0, req->term);
+	put_be32(buf + 8, (uint32_t) req->candidate_id);
+	put_be64(buf + 12, req->last_log_index);
+	put_be64(buf + 20, req->last_log_term);
+	buf[28] = req->is_prevote ? 1u : 0u;
+	buf[29] = req->is_primary ? 1u : 0u;
+	put_be32(buf + 30, req->timeline);
+	put_be64(buf + 34, req->wal_lsn);
+
+	(void) pg_raft_transport_send(glue->transport, dest_id,
+								  PG_RAFT_FRAME_REQUEST_VOTE, req->term,
+								  buf, sizeof(buf));
+}
+
+static void
+cb_send_vote_resp(int dest_id, const PgRaftVoteResp *resp, void *ctx)
+{
+	PgRaftGlue *glue = (PgRaftGlue *) ctx;
+	uint8_t		buf[PG_RAFT_VOTE_RESP_WIRE_SIZE];
+
+	if (glue->transport == NULL)
+		return;
+
+	put_be64(buf + 0, resp->term);
+	buf[8] = resp->vote_granted ? 1u : 0u;
+	buf[9] = resp->is_prevote ? 1u : 0u;
+
+	(void) pg_raft_transport_send(glue->transport, dest_id,
+								  PG_RAFT_FRAME_REQUEST_VOTE_RESP, resp->term,
+								  buf, sizeof(buf));
+}
+
+static void
+cb_send_append_req(int dest_id, const PgRaftAppendReq *req, void *ctx)
+{
+	PgRaftGlue *glue = (PgRaftGlue *) ctx;
+	uint8_t		buf[PG_RAFT_RPC_BUF_SIZE];
+	size_t		off = 0;
+
+	if (glue->transport == NULL)
+		return;
+
+	put_be64(buf + 0, req->term);
+	put_be32(buf + 8, (uint32_t) req->leader_id);
+	put_be64(buf + 12, req->prev_log_index);
+	put_be64(buf + 20, req->prev_log_term);
+	put_be64(buf + 28, req->leader_commit);
+	put_be32(buf + 36, req->entry_count);
+	off = PG_RAFT_APPEND_HDR_WIRE_SIZE;
+
+	for (uint32_t i = 0; i < req->entry_count; i++)
+	{
+		const PgRaftLogEntry *e = &req->entries[i];
+		size_t		need = 8 + 8 + 4 + e->data_len;
+
+		if (off + need > sizeof(buf))
+			break;
+
+		put_be64(buf + off, e->index);
+		off += 8;
+		put_be64(buf + off, e->term);
+		off += 8;
+		put_be32(buf + off, e->data_len);
+		off += 4;
+		if (e->data_len > 0)
+		{
+			memcpy(buf + off, e->data, e->data_len);
+			off += e->data_len;
+		}
+	}
+
+	(void) pg_raft_transport_send(glue->transport, dest_id,
+								  PG_RAFT_FRAME_APPEND_ENTRIES, req->term,
+								  buf, (uint32_t) off);
+}
+
+static void
+cb_send_append_resp(int dest_id, const PgRaftAppendResp *resp, void *ctx)
+{
+	PgRaftGlue *glue = (PgRaftGlue *) ctx;
+	uint8_t		buf[PG_RAFT_APPEND_RESP_WIRE_SIZE];
+
+	if (glue->transport == NULL)
+		return;
+
+	put_be64(buf + 0, resp->term);
+	buf[8] = resp->success ? 1u : 0u;
+	put_be64(buf + 9, resp->match_index);
+
+	(void) pg_raft_transport_send(glue->transport, dest_id,
+								  PG_RAFT_FRAME_APPEND_ENTRIES_RESP, resp->term,
+								  buf, sizeof(buf));
+}
+
+static bool
+cb_persist_meta(uint64_t term, int32_t voted_for, void *ctx)
+{
+	PgRaftGlue *glue = (PgRaftGlue *) ctx;
+	PgRaftMeta	meta;
+	PgRaftStorageStatus st;
+
+	meta.current_term = term;
+	meta.voted_for = voted_for;
+	st = pg_raft_storage_save_meta(glue->state_dir, &meta);
+	if (st != PG_RAFT_STORAGE_OK)
+	{
+		ereport(WARNING,
+				(errmsg("pg_raft: failed to persist meta.dat in %s (status=%d)",
+						glue->state_dir, (int) st)));
+		return false;
+	}
+	return true;
+}
+
+static bool
+cb_persist_log(const PgRaftLogEntry *entries, size_t count, void *ctx)
+{
+	PgRaftGlue *glue = (PgRaftGlue *) ctx;
+	PgRaftStorageStatus st;
+
+	st = pg_raft_storage_save_log(glue->state_dir, entries, count);
+	if (st != PG_RAFT_STORAGE_OK)
+	{
+		ereport(WARNING,
+				(errmsg("pg_raft: failed to persist log.dat in %s (status=%d)",
+						glue->state_dir, (int) st)));
+		return false;
+	}
+	return true;
+}
+
+static void
+cb_on_apply(const PgRaftLogEntry *entry, void *ctx)
+{
+	PgRaftGlue *glue = (PgRaftGlue *) ctx;
+
+	ereport(LOG,
+			(errmsg("pg_raft: node %d applied log index=%llu term=%llu len=%u",
+					glue->self_id,
+					(unsigned long long) entry->index,
+					(unsigned long long) entry->term,
+					entry->data_len)));
+}
+
+static void
+cb_on_state_change(PgRaftRole role, uint64_t term, int32_t leader_id, void *ctx)
+{
+	PgRaftGlue *glue = (PgRaftGlue *) ctx;
+
+	ereport(LOG,
+			(errmsg("pg_raft: node %d state -> role=%s term=%llu leader=%d",
+					glue->self_id,
+					pg_raft_role_name(role),
+					(unsigned long long) term,
+					leader_id)));
+
+	publish_state(glue, pg_raft_monotonic_ms());
+}
+
+PgRaftGlue *
+pg_raft_glue_create(int self_id,
+					const PgRaftPeerConfig *peers,
+					int peer_count,
+					const char *state_dir,
+					int election_timeout_ms,
+					int heartbeat_ms)
+{
+	PgRaftGlue *glue;
+	PgRaftCallbacks cb;
+	int			peer_ids[PG_RAFT_MAX_PEERS];
+	PgRaftMeta	meta;
+	PgRaftLogEntry *entries = NULL;
+	size_t		entry_count = 0;
+	PgRaftStorageStatus st;
+	int64_t		now_ms = pg_raft_monotonic_ms();
+
+	if (peer_count <= 0 || peer_count > PG_RAFT_MAX_PEERS || state_dir == NULL)
+		return NULL;
+
+	glue = calloc(1, sizeof(PgRaftGlue));
+	if (glue == NULL)
+		return NULL;
+
+	glue->self_id = self_id;
+	strlcpy(glue->state_dir, state_dir, sizeof(glue->state_dir));
+
+	for (int i = 0; i < peer_count; i++)
+		peer_ids[i] = peers[i].node_id;
+
+	memset(&cb, 0, sizeof(cb));
+	cb.send_vote_req = cb_send_vote_req;
+	cb.send_vote_resp = cb_send_vote_resp;
+	cb.send_append_req = cb_send_append_req;
+	cb.send_append_resp = cb_send_append_resp;
+	cb.persist_meta = cb_persist_meta;
+	cb.persist_log = cb_persist_log;
+	cb.on_apply = cb_on_apply;
+	cb.on_state_change = cb_on_state_change;
+
+	glue->core = pg_raft_core_create(self_id, peer_ids, peer_count,
+									 election_timeout_ms, heartbeat_ms,
+									 now_ms, &cb, glue);
+	if (glue->core == NULL)
+	{
+		free(glue);
+		return NULL;
+	}
+
+	st = pg_raft_storage_load_meta(state_dir, &meta);
+	if (st != PG_RAFT_STORAGE_OK)
+		ereport(WARNING,
+				(errmsg("pg_raft: meta.dat load failed in %s (status=%d); starting at term 0",
+						state_dir, (int) st)));
+
+	st = pg_raft_storage_load_log(state_dir, &entries, &entry_count);
+	if (st != PG_RAFT_STORAGE_OK)
+		ereport(WARNING,
+				(errmsg("pg_raft: log.dat load failed in %s (status=%d); starting with empty log",
+						state_dir, (int) st)));
+
+	(void) pg_raft_core_restore(glue->core, meta.current_term, meta.voted_for,
+								entries, entry_count);
+	free(entries);
+
+	publish_state(glue, now_ms);
+	return glue;
+}
+
+void
+pg_raft_glue_set_transport(PgRaftGlue *glue, PgRaftTransport *transport)
+{
+	if (glue != NULL)
+		glue->transport = transport;
+}
+
+void
+pg_raft_glue_destroy(PgRaftGlue *glue)
+{
+	if (glue == NULL)
+		return;
+	pg_raft_core_destroy(glue->core);
+	free(glue);
+}
+
+void
+pg_raft_glue_on_frame(int sender_id,
+					  const PgRaftFrameHeader *hdr,
+					  const uint8_t *payload,
+					  void *ctx)
+{
+	PgRaftGlue *glue = (PgRaftGlue *) ctx;
+	int64_t		now_ms = pg_raft_monotonic_ms();
+
+	if (glue == NULL || glue->core == NULL || hdr == NULL)
+		return;
+
+	switch (hdr->type)
+	{
+		case PG_RAFT_FRAME_REQUEST_VOTE:
+			{
+				PgRaftVoteReq req;
+
+				if (hdr->length < PG_RAFT_VOTE_REQ_WIRE_SIZE || payload == NULL)
+					return;
+				req.term = get_be64(payload + 0);
+				req.candidate_id = (int32_t) get_be32(payload + 8);
+				req.last_log_index = get_be64(payload + 12);
+				req.last_log_term = get_be64(payload + 20);
+				req.is_prevote = (payload[28] != 0);
+				req.is_primary = (payload[29] != 0);
+				req.timeline = get_be32(payload + 30);
+				req.wal_lsn = get_be64(payload + 34);
+				pg_raft_core_handle_vote_req(glue->core, sender_id, &req, now_ms);
+				break;
+			}
+		case PG_RAFT_FRAME_REQUEST_VOTE_RESP:
+			{
+				PgRaftVoteResp resp;
+
+				if (hdr->length < PG_RAFT_VOTE_RESP_WIRE_SIZE || payload == NULL)
+					return;
+				resp.term = get_be64(payload + 0);
+				resp.vote_granted = (payload[8] != 0);
+				resp.is_prevote = (payload[9] != 0);
+				pg_raft_core_handle_vote_resp(glue->core, sender_id, &resp, now_ms);
+				break;
+			}
+		case PG_RAFT_FRAME_APPEND_ENTRIES:
+			{
+				PgRaftAppendReq req;
+				size_t		off = PG_RAFT_APPEND_HDR_WIRE_SIZE;
+
+				if (hdr->length < PG_RAFT_APPEND_HDR_WIRE_SIZE || payload == NULL)
+					return;
+
+				memset(&req, 0, sizeof(req));
+				req.term = get_be64(payload + 0);
+				req.leader_id = (int32_t) get_be32(payload + 8);
+				req.prev_log_index = get_be64(payload + 12);
+				req.prev_log_term = get_be64(payload + 20);
+				req.leader_commit = get_be64(payload + 28);
+				req.entry_count = get_be32(payload + 36);
+				if (req.entry_count > PG_RAFT_MAX_APPEND_BATCH)
+					return;
+
+				for (uint32_t i = 0; i < req.entry_count; i++)
+				{
+					PgRaftLogEntry *e = &req.entries[i];
+
+					if (off + 20 > hdr->length)
+						return;
+					e->index = get_be64(payload + off);
+					off += 8;
+					e->term = get_be64(payload + off);
+					off += 8;
+					e->data_len = get_be32(payload + off);
+					off += 4;
+					if (e->data_len > PG_RAFT_LOG_DATA_MAX || off + e->data_len > hdr->length)
+						return;
+					if (e->data_len > 0)
+					{
+						memcpy(e->data, payload + off, e->data_len);
+						off += e->data_len;
+					}
+				}
+				pg_raft_core_handle_append_req(glue->core, sender_id, &req, now_ms);
+				break;
+			}
+		case PG_RAFT_FRAME_APPEND_ENTRIES_RESP:
+			{
+				PgRaftAppendResp resp;
+
+				if (hdr->length < PG_RAFT_APPEND_RESP_WIRE_SIZE || payload == NULL)
+					return;
+				resp.term = get_be64(payload + 0);
+				resp.success = (payload[8] != 0);
+				resp.match_index = get_be64(payload + 9);
+				pg_raft_core_handle_append_resp(glue->core, sender_id, &resp, now_ms);
+				break;
+			}
+		default:
+			break;
+	}
+}
+
+void
+pg_raft_glue_tick(PgRaftGlue *glue, int64_t now_ms)
+{
+	if (glue == NULL || glue->core == NULL)
+		return;
+
+	pg_raft_core_tick(glue->core, now_ms);
+
+	if (now_ms - glue->last_status_flush_ms >= PG_RAFT_STATUS_FLUSH_MS)
+		publish_state(glue, now_ms);
+}
+
+void
+pg_raft_glue_reload_timings(PgRaftGlue *glue,
+							int election_timeout_ms,
+							int heartbeat_ms)
+{
+	if (glue != NULL && glue->core != NULL)
+		pg_raft_core_set_timings(glue->core, election_timeout_ms, heartbeat_ms);
+}
+
+PgRaftCore *
+pg_raft_glue_core(PgRaftGlue *glue)
+{
+	return (glue != NULL) ? glue->core : NULL;
+}
+
+void
+pg_raft_glue_set_action(PgRaftGlue *glue, const char *action, const char *err)
+{
+	if (glue == NULL)
+		return;
+	if (action != NULL)
+		strlcpy(glue->last_action, action, sizeof(glue->last_action));
+	if (err != NULL)
+		strlcpy(glue->last_error, err, sizeof(glue->last_error));
+	publish_state(glue, pg_raft_monotonic_ms());
+}
+
+void
+pg_raft_glue_publish_status(PgRaftGlue *glue, int64_t now_ms)
+{
+	if (glue != NULL)
+		publish_state(glue, now_ms);
+}

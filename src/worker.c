@@ -15,6 +15,7 @@
 #include "guc.h"
 #include "peer_config.h"
 #include "pg_raft.h"
+#include "raft_glue.h"
 #include "shmem.h"
 #include "transport.h"
 #include "worker.h"
@@ -68,6 +69,7 @@ pg_raft_worker_main(Datum main_arg)
 {
 	PgRaftPeerConfig peers[PG_RAFT_MAX_PEERS];
 	PgRaftTransport *transport = NULL;
+	PgRaftGlue *glue = NULL;
 	int			peer_count = 0;
 	char		errbuf[256];
 
@@ -89,18 +91,32 @@ pg_raft_worker_main(Datum main_arg)
 
 	pg_raft_shmem_init_peers(pg_raft_node_id, peers, peer_count);
 
-	if (pg_raft_node_id > 0)
+	if (pg_raft_node_id > 0 && peer_count > 0)
 	{
+		glue = pg_raft_glue_create(pg_raft_node_id,
+								   peers,
+								   peer_count,
+								   pg_raft_state_dir,
+								   pg_raft_election_timeout_ms,
+								   pg_raft_heartbeat_ms);
+		if (glue == NULL)
+			ereport(ERROR, (errmsg("pg_raft: failed to initialize Raft core")));
+
 		transport = pg_raft_transport_create(pg_raft_node_id,
 											 pg_raft_listen_port,
 											 peers,
 											 peer_count,
-											 NULL,
-											 NULL);
+											 pg_raft_glue_on_frame,
+											 glue);
 		if (transport == NULL)
+		{
+			pg_raft_glue_destroy(glue);
 			ereport(ERROR,
 					(errmsg("pg_raft: failed to initialize TCP transport on port %d",
 							pg_raft_listen_port)));
+		}
+
+		pg_raft_glue_set_transport(glue, transport);
 	}
 
 	ereport(LOG,
@@ -115,6 +131,8 @@ pg_raft_worker_main(Datum main_arg)
 		if (transport != NULL)
 		{
 			pg_raft_transport_poll(transport, PG_RAFT_POLL_SLICE_MS);
+			if (glue != NULL)
+				pg_raft_glue_tick(glue, pg_raft_monotonic_ms());
 		}
 		else
 		{
@@ -129,6 +147,7 @@ pg_raft_worker_main(Datum main_arg)
 		{
 			got_sighup = false;
 			ProcessConfigFile(PGC_SIGHUP);
+			pg_raft_glue_reload_timings(glue, pg_raft_election_timeout_ms, pg_raft_heartbeat_ms);
 			ereport(LOG,
 					(errmsg("pg_raft worker reloaded config: heartbeat_ms=%d election_timeout_ms=%d",
 							pg_raft_heartbeat_ms, pg_raft_election_timeout_ms)));
@@ -136,6 +155,7 @@ pg_raft_worker_main(Datum main_arg)
 	}
 
 	pg_raft_transport_destroy(transport);
+	pg_raft_glue_destroy(glue);
 	ereport(LOG, (errmsg("pg_raft worker shutting down (node_id=%d)", pg_raft_node_id)));
 	proc_exit(0);
 }

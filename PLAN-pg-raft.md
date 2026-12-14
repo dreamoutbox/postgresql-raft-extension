@@ -70,15 +70,15 @@ config and raft state are bind-mounted from `./cluster/...` so they can be inspe
   - [x] `test/unit/frame_test.c` (encode/decode, partial reads, oversized frames); wire into `scripts/test.sh`
 - Done when: `SELECT * FROM raft.peers()` shows all peers connected; stopping one container flips it to disconnected and back on restart; unit tests pass.
 
-### Phase 3: Raft leader election with durable state [STATUS: TODO]
+### Phase 3: Raft leader election with durable state [STATUS: DONE]
 - Goal: exactly one Raft leader at a time; re-election when it dies. No PostgreSQL actions yet.
 - Tasks:
-  - [ ] Vendor `willemt/raft` at a pinned commit under `vendor/raft/`
-  - [ ] `raft_glue`: callbacks for send RequestVote/AppendEntries, apply, persist term/vote, log append/pop; periodic `raft_periodic` tick
-  - [ ] `storage`: term/voted_for and log under `pg_raft.state_dir` with fsync + atomic rename; human-readable `status.json` dump for inspection
-  - [ ] `raft.status()` (node id, role, term, leader id, commit index)
-  - [ ] `test/unit/storage_test.c` (round-trip, torn-write recovery)
-  - [ ] `test/integration/` scaffold (pytest via `uv`): `test_election.py` — single leader, `docker stop` leader -> new leader within 2 × election timeout, term persists across restart
+  - [x] Implement self-contained in-tree Raft state machine (`src/raft_core.{h,c}`) — chosen per plan fallback over `willemt/raft` because Phases 4 & 6 need custom WAL-aware voting, pre-vote, and quorum lease tracking
+  - [x] `raft_glue`: callbacks for send RequestVote/AppendEntries, apply, persist term/vote, log append/pop; periodic tick
+  - [x] `storage`: term/voted_for and log under `pg_raft.state_dir` with fsync + atomic rename; human-readable `status.json` dump for inspection
+  - [x] `raft.status()` (node id, role, term, leader id, commit index)
+  - [x] `test/unit/storage_test.c` (round-trip, torn-write recovery)
+  - [x] `test/integration/` scaffold (pytest via `uv`): `test_election.py` — single leader, `docker stop` leader -> new leader within 2 × election timeout, term persists across restart
 - Done when: integration election test and unit tests pass; `cluster/nodeN/raft/status.json` reflects role/term.
 
 ### Phase 4: WAL-aware voting [STATUS: TODO]

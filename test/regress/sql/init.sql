@@ -15,4 +15,7 @@ SELECT node_id, host, port, is_self, connected
 FROM raft.peers()
 ORDER BY node_id;
 
+SELECT node_id, role IN ('follower', 'candidate', 'leader') AS valid_role, term >= 0 AS valid_term
+FROM raft.status();
+
 DROP EXTENSION pg_raft;

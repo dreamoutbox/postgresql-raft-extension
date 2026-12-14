@@ -81,6 +81,8 @@ pg_raft_shmem_init_peers(int self_id, const PgRaftPeerConfig *peers, int count)
 
 	pg_raft_shmem->self_id = self_id;
 	pg_raft_shmem->peer_count = count;
+	pg_raft_shmem->state.node_id = self_id;
+	pg_raft_shmem->state.role = PG_RAFT_ROLE_FOLLOWER;
 
 	for (int i = 0; i < count; i++)
 	{
@@ -129,4 +131,27 @@ pg_raft_shmem_update_peer(int node_id,
 	}
 
 	LWLockRelease(pg_raft_shmem->lock);
+}
+
+void
+pg_raft_shmem_set_state(const PgRaftNodeState *state)
+{
+	if (pg_raft_shmem == NULL || state == NULL)
+		return;
+
+	LWLockAcquire(pg_raft_shmem->lock, LW_EXCLUSIVE);
+	pg_raft_shmem->state = *state;
+	LWLockRelease(pg_raft_shmem->lock);
+}
+
+bool
+pg_raft_shmem_get_state(PgRaftNodeState *out_state)
+{
+	if (pg_raft_shmem == NULL || out_state == NULL)
+		return false;
+
+	LWLockAcquire(pg_raft_shmem->lock, LW_SHARED);
+	*out_state = pg_raft_shmem->state;
+	LWLockRelease(pg_raft_shmem->lock);
+	return true;
 }

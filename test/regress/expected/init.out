@@ -37,4 +37,11 @@ ORDER BY node_id;
        2 | 127.0.0.1 | 7401 | f       | f
 (2 rows)
 
+SELECT node_id, role IN ('follower', 'candidate', 'leader') AS valid_role, term >= 0 AS valid_term
+FROM raft.status();
+ node_id | valid_role | valid_term 
+---------+------------+------------
+       1 | t          | t
+(1 row)
+
 DROP EXTENSION pg_raft;

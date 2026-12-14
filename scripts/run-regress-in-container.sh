@@ -26,6 +26,12 @@ cd /build
 gcc -Wall -Wextra -Werror -Isrc test/unit/frame_test.c src/frame.c -o /tmp/frame_test
 /tmp/frame_test
 
+gcc -Wall -Wextra -Werror -Isrc test/unit/storage_test.c src/storage.c -o /tmp/storage_test
+/tmp/storage_test
+
+gcc -Wall -Wextra -Werror -Isrc test/unit/raft_core_test.c src/raft_core.c -o /tmp/raft_core_test
+/tmp/raft_core_test
+
 rm -rf "$PGDATA_DIR" "$STATE_DIR"
 mkdir -p "$PGDATA_DIR" "$STATE_DIR"
 chown -R postgres:postgres "$PGDATA_DIR" "$STATE_DIR" /build

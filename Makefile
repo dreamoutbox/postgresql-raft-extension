@@ -4,8 +4,11 @@ OBJS = \
 	src/peer_config.o \
 	src/guc.o \
 	src/frame.o \
+	src/storage.o \
+	src/raft_core.o \
 	src/shmem.o \
 	src/transport.o \
+	src/raft_glue.o \
 	src/worker.o
 
 EXTENSION = pg_raft

@@ -9,6 +9,7 @@
 
 #include "guc.h"
 #include "pg_raft.h"
+#include "raft_core.h"
 #include "shmem.h"
 #include "worker.h"
 
@@ -18,6 +19,7 @@ void		_PG_init(void);
 
 PG_FUNCTION_INFO_V1(pg_raft_version);
 PG_FUNCTION_INFO_V1(pg_raft_peers);
+PG_FUNCTION_INFO_V1(pg_raft_status);
 
 void
 _PG_init(void)
@@ -86,4 +88,36 @@ pg_raft_peers(PG_FUNCTION_ARGS)
 	}
 
 	return (Datum) 0;
+}
+
+/*
+ * Return a single-row snapshot of this node's Raft consensus status.
+ */
+Datum
+pg_raft_status(PG_FUNCTION_ARGS)
+{
+	TupleDesc	tupdesc;
+	PgRaftNodeState state;
+	Datum		values[8];
+	bool		nulls[8];
+
+	if (get_call_result_type(fcinfo, NULL, &tupdesc) != TYPEFUNC_COMPOSITE)
+		ereport(ERROR, (errmsg("pg_raft_status must return a composite row")));
+
+	if (!pg_raft_shmem_get_state(&state))
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("pg_raft must be loaded via shared_preload_libraries")));
+
+	memset(nulls, 0, sizeof(nulls));
+	values[0] = Int32GetDatum(state.node_id);
+	values[1] = CStringGetTextDatum(pg_raft_role_name(state.role));
+	values[2] = Int64GetDatum((int64) state.term);
+	values[3] = Int32GetDatum(state.voted_for);
+	values[4] = Int32GetDatum(state.leader_id);
+	values[5] = Int64GetDatum((int64) state.commit_index);
+	values[6] = Int64GetDatum((int64) state.last_log_index);
+	values[7] = Int64GetDatum((int64) state.last_log_term);
+
+	PG_RETURN_DATUM(HeapTupleGetDatum(heap_form_tuple(tupdesc, values, nulls)));
 }

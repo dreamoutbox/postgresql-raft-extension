@@ -8,6 +8,9 @@
 
 #include "peer_config.h"
 #include "pg_raft.h"
+#include "raft_core.h"
+
+#define PG_RAFT_MSG_MAX 128
 
 /* Shared-memory snapshot of one cluster peer's connectivity and traffic. */
 typedef struct PgRaftPeerStatus
@@ -22,6 +25,22 @@ typedef struct PgRaftPeerStatus
 	uint64		rx_frames;
 } PgRaftPeerStatus;
 
+/* Shared-memory snapshot of local Raft consensus state. */
+typedef struct PgRaftNodeState
+{
+	int32		node_id;
+	PgRaftRole	role;
+	uint64		term;
+	int32		voted_for;
+	int32		leader_id;
+	uint64		commit_index;
+	uint64		last_log_index;
+	uint64		last_log_term;
+	bool		in_recovery;
+	char		last_action[PG_RAFT_MSG_MAX];
+	char		last_error[PG_RAFT_MSG_MAX];
+} PgRaftNodeState;
+
 /* Shared-memory state shared between the pg_raft worker and SQL backends. */
 typedef struct PgRaftShmem
 {
@@ -29,12 +48,13 @@ typedef struct PgRaftShmem
 	int			self_id;
 	int			peer_count;
 	PgRaftPeerStatus peers[PG_RAFT_MAX_PEERS];
+	PgRaftNodeState state;
 } PgRaftShmem;
 
 /* Register shmem_request_hook and shmem_startup_hook during _PG_init(). */
 void		pg_raft_shmem_register_hooks(void);
 
-/* Return pointer to initialized shared memory, or NULL if not loaded via shared_preload_libraries. */
+/* Return pointer to initialized shared memory, or NULL if not preloaded. */
 PgRaftShmem *pg_raft_shmem_get(void);
 
 /* Populate the peer roster in shared memory at worker startup. */
@@ -47,5 +67,11 @@ void		pg_raft_shmem_update_peer(int node_id,
 									  TimestampTz last_seen,
 									  bool inc_tx,
 									  bool inc_rx);
+
+/* Publish current Raft node state into shared memory. */
+void		pg_raft_shmem_set_state(const PgRaftNodeState *state);
+
+/* Copy current Raft node state out of shared memory. */
+bool		pg_raft_shmem_get_state(PgRaftNodeState *out_state);
 
 #endif /* PG_RAFT_SHMEM_H */
