@@ -20,6 +20,7 @@ services:
     hostname: pg1
     ports:
       - "15431:5432"
+      - "18001:8008"
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
@@ -40,6 +41,7 @@ services:
     hostname: pg2
     ports:
       - "15432:5432"
+      - "18002:8008"
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
@@ -60,6 +62,7 @@ services:
     hostname: pg3
     ports:
       - "15433:5432"
+      - "18003:8008"
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
@@ -73,6 +76,23 @@ services:
       - pg3_data:/var/lib/postgresql
       - ./cluster/node3/conf:/etc/postgresql
       - ./cluster/node3/raft:/var/lib/pg_raft
+
+  haproxy:
+    image: haproxy:3.1-alpine
+    container_name: haproxy
+    hostname: haproxy
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+      - "5001:5001"
+    volumes:
+      - ./cluster/haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    depends_on:
+      - pg1
+      - pg2
+      - pg3
+    networks:
+      - pg_raft_net
 
 networks:
   pg_raft_net:

@@ -13,6 +13,8 @@ OBJS = \
 	src/transport.o \
 	src/pg_actions.o \
 	src/fence.o \
+	src/http_route.o \
+	src/http.o \
 	src/raft_glue.o \
 	src/worker.o
 

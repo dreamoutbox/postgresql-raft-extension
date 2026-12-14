@@ -115,13 +115,13 @@ config and raft state are bind-mounted from `./cluster/...` so they can be inspe
   - [x] `test_rejoin.py`: kill leader, failover, restart old leader -> streaming standby on new timeline, data consistent
 - Done when: rejoin test passes; old leader's `pg_stat_wal_receiver` shows streaming from the new primary.
 
-### Phase 8: Health endpoint + HAProxy routing [STATUS: TODO]
+### Phase 8: Health endpoint + HAProxy routing [STATUS: DONE]
 - Goal: clients connect to one address and always reach the writable leader.
 - Tasks:
-  - [ ] Minimal HTTP responder in the bgworker loop (port 8008): `/primary` 200 only if Raft leader and promoted, `/replica` 200 if streaming standby, `/health`
-  - [ ] `cluster/haproxy/haproxy.cfg` (bind-mounted): `:5000` -> primary, `:5001` -> replicas, `httpchk` against 8008
-  - [ ] Add `haproxy` service to compose
-  - [ ] `test_routing.py`: continuous writes via `:5000` across a failover; downtime bounded (e.g. < 10s)
+  - [x] Minimal HTTP responder in the bgworker loop (port 8008): `/primary` 200 only if Raft leader and promoted, `/replica` 200 if streaming standby, `/health`
+  - [x] `cluster/haproxy/haproxy.cfg` (bind-mounted): `:5000` -> primary, `:5001` -> replicas, `httpchk` against 8008
+  - [x] Add `haproxy` service to compose
+  - [x] `test_routing.py`: continuous writes via `:5000` across a failover; downtime bounded (e.g. < 10s)
 - Done when: routing test passes; `psql -h localhost -p 5000` always lands on `pg_is_in_recovery() = false`.
 
 ### Phase 9: Optional synchronous replication guard [STATUS: TODO]

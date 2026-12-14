@@ -10,6 +10,7 @@
 int			pg_raft_node_id = 0;
 char	   *pg_raft_peers_str = NULL;
 int			pg_raft_listen_port = PG_RAFT_DEFAULT_PORT;
+int			pg_raft_http_port = PG_RAFT_DEFAULT_HTTP_PORT;
 char	   *pg_raft_state_dir = NULL;
 int			pg_raft_election_timeout_ms = PG_RAFT_DEFAULT_ELECTION_TIMEOUT_MS;
 int			pg_raft_heartbeat_ms = PG_RAFT_DEFAULT_HEARTBEAT_MS;
@@ -108,6 +109,19 @@ pg_raft_register_gucs(void)
 							&pg_raft_listen_port,
 							PG_RAFT_DEFAULT_PORT,
 							PG_RAFT_MIN_PORT,
+							PG_RAFT_MAX_PORT,
+							PGC_POSTMASTER,
+							0,
+							NULL,
+							NULL,
+							NULL);
+
+	DefineCustomIntVariable("pg_raft.http_port",
+							"TCP port for HTTP health-check endpoints (/primary, /replica, /health); 0 disables.",
+							NULL,
+							&pg_raft_http_port,
+							PG_RAFT_DEFAULT_HTTP_PORT,
+							0,
 							PG_RAFT_MAX_PORT,
 							PGC_POSTMASTER,
 							0,

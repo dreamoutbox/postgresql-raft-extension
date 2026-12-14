@@ -43,7 +43,8 @@ typedef enum PgRaftEventKind
 	PG_RAFT_EV_LISTEN = 1,
 	PG_RAFT_EV_OUTBOUND,
 	PG_RAFT_EV_INBOUND,
-	PG_RAFT_EV_DNS
+	PG_RAFT_EV_DNS,
+	PG_RAFT_EV_EXTRA
 } PgRaftEventKind;
 
 typedef struct PgRaftEventTag
@@ -94,7 +95,11 @@ struct PgRaftTransport
 
 	WaitEventSet *wes;
 	bool		wes_dirty;
+	int			extra_fd;
+	PgRaftExtraFdCallback extra_cb;
+	void	   *extra_ctx;
 	PgRaftEventTag listen_tag;
+	PgRaftEventTag extra_tag;
 	PgRaftEventTag out_tags[PG_RAFT_MAX_PEERS];
 	PgRaftEventTag in_tags[PG_RAFT_MAX_INBOUND];
 	PgRaftEventTag dns_tags[PG_RAFT_MAX_PEERS];
@@ -716,7 +721,7 @@ finish_outbound_connect(PgRaftTransport *t, PgRaftPeerConn *p, int64_t now_ms)
 static void
 rebuild_wait_event_set(PgRaftTransport *t)
 {
-	int			max_events = 3 + (PG_RAFT_MAX_PEERS * 2) + PG_RAFT_MAX_INBOUND;
+	int			max_events = 4 + (PG_RAFT_MAX_PEERS * 2) + PG_RAFT_MAX_INBOUND;
 
 	if (t->wes != NULL)
 	{
@@ -733,6 +738,13 @@ rebuild_wait_event_set(PgRaftTransport *t)
 		t->listen_tag.kind = PG_RAFT_EV_LISTEN;
 		t->listen_tag.index = 0;
 		AddWaitEventToSet(t->wes, WL_SOCKET_READABLE, t->listen_fd, NULL, &t->listen_tag);
+	}
+
+	if (t->extra_fd >= 0)
+	{
+		t->extra_tag.kind = PG_RAFT_EV_EXTRA;
+		t->extra_tag.index = 0;
+		AddWaitEventToSet(t->wes, WL_SOCKET_READABLE, t->extra_fd, NULL, &t->extra_tag);
 	}
 
 	for (int i = 0; i < t->peer_count; i++)
@@ -836,6 +848,7 @@ pg_raft_transport_create(int self_id,
 
 	t->self_id = self_id;
 	t->listen_fd = -1;
+	t->extra_fd = -1;
 	t->peer_count = (peer_count > PG_RAFT_MAX_PEERS) ? PG_RAFT_MAX_PEERS : peer_count;
 	t->dns_txid_seq = (uint16_t) (self_id * 100);
 	t->on_frame = on_frame;
@@ -930,6 +943,20 @@ pg_raft_transport_send(PgRaftTransport *t,
 }
 
 void
+pg_raft_transport_set_extra_fd(PgRaftTransport *t,
+							   int fd,
+							   PgRaftExtraFdCallback cb,
+							   void *ctx)
+{
+	if (t == NULL)
+		return;
+	t->extra_fd = fd;
+	t->extra_cb = cb;
+	t->extra_ctx = ctx;
+	t->wes_dirty = true;
+}
+
+void
 pg_raft_transport_poll(PgRaftTransport *t, int timeout_ms)
 {
 	WaitEvent	events[64];
@@ -968,6 +995,13 @@ pg_raft_transport_poll(PgRaftTransport *t, int timeout_ms)
 		if (tag->kind == PG_RAFT_EV_LISTEN)
 		{
 			accept_inbound_connections(t, now_ms);
+			continue;
+		}
+
+		if (tag->kind == PG_RAFT_EV_EXTRA)
+		{
+			if (t->extra_cb != NULL)
+				t->extra_cb(t->extra_ctx);
 			continue;
 		}
 

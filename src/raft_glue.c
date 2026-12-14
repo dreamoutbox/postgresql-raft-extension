@@ -802,3 +802,27 @@ pg_raft_glue_publish_status(PgRaftGlue *glue, int64_t now_ms)
 	if (glue != NULL)
 		publish_state(glue, now_ms);
 }
+
+bool
+pg_raft_glue_is_healthy_primary(const PgRaftGlue *glue)
+{
+	uint64_t	term;
+
+	if (glue == NULL || glue->core == NULL || glue->fenced)
+		return false;
+
+	if (pg_raft_core_role(glue->core) != PG_RAFT_ROLE_LEADER)
+		return false;
+
+	if (RecoveryInProgress())
+		return false;
+
+	term = pg_raft_core_term(glue->core);
+	if (glue->committed_primary_id != glue->self_id ||
+		glue->committed_primary_term != term)
+		return false;
+
+	return pg_raft_core_quorum_alive(glue->core,
+									 pg_raft_monotonic_ms(),
+									 leader_lease_ms(glue));
+}

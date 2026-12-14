@@ -65,6 +65,18 @@ bool		pg_raft_transport_send(PgRaftTransport *t,
 								   const uint8_t *payload,
 								   uint32_t payload_len);
 
+/* Callback invoked when an auxiliary registered fd becomes readable. */
+typedef void (*PgRaftExtraFdCallback) (void *ctx);
+
+/*
+ * Register an optional extra readable socket fd (e.g. HTTP health listener)
+ * into the transport WaitEventSet. Pass fd = -1 to clear.
+ */
+void		pg_raft_transport_set_extra_fd(PgRaftTransport *t,
+										   int fd,
+										   PgRaftExtraFdCallback cb,
+										   void *ctx);
+
 /*
  * Return current monotonic clock in milliseconds.
  */

@@ -51,4 +51,11 @@ void		pg_raft_glue_set_action(PgRaftGlue *glue, const char *action, const char *
 /* Immediately flush current state to shmem and status.json. */
 void		pg_raft_glue_publish_status(PgRaftGlue *glue, int64_t now_ms);
 
+/*
+ * Return true iff this node is the active Raft leader with a valid quorum
+ * lease, has committed its PRIMARY entry, is promoted (!RecoveryInProgress),
+ * and is not fenced.
+ */
+bool		pg_raft_glue_is_healthy_primary(const PgRaftGlue *glue);
+
 #endif /* PG_RAFT_GLUE_H */

@@ -5,6 +5,7 @@
 extern int	pg_raft_node_id;
 extern char *pg_raft_peers_str;
 extern int	pg_raft_listen_port;
+extern int	pg_raft_http_port;
 extern char *pg_raft_state_dir;
 extern int	pg_raft_election_timeout_ms;
 extern int	pg_raft_heartbeat_ms;

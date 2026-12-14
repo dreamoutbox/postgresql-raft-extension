@@ -13,6 +13,7 @@
 #include "utils/wait_event.h"
 
 #include "guc.h"
+#include "http.h"
 #include "peer_config.h"
 #include "pg_raft.h"
 #include "raft_glue.h"
@@ -64,12 +65,19 @@ pg_raft_register_worker(void)
 	RegisterBackgroundWorker(&worker);
 }
 
+static void
+on_http_readable(void *ctx)
+{
+	pg_raft_http_handle_readable((PgRaftHttp *) ctx);
+}
+
 void
 pg_raft_worker_main(Datum main_arg)
 {
 	PgRaftPeerConfig peers[PG_RAFT_MAX_PEERS];
 	PgRaftTransport *transport = NULL;
 	PgRaftGlue *glue = NULL;
+	PgRaftHttp *http = NULL;
 	int			peer_count = 0;
 	char		errbuf[256];
 
@@ -117,12 +125,23 @@ pg_raft_worker_main(Datum main_arg)
 		}
 
 		pg_raft_glue_set_transport(glue, transport);
+
+		if (pg_raft_http_port > 0)
+		{
+			http = pg_raft_http_create(pg_raft_http_port, glue);
+			if (http != NULL)
+				pg_raft_transport_set_extra_fd(transport,
+											   pg_raft_http_listen_fd(http),
+											   on_http_readable,
+											   http);
+		}
 	}
 
 	ereport(LOG,
-			(errmsg("pg_raft worker started: node_id=%d listen_port=%d peers=%d state_dir=%s",
+			(errmsg("pg_raft worker started: node_id=%d listen_port=%d http_port=%d peers=%d state_dir=%s",
 					pg_raft_node_id,
 					pg_raft_listen_port,
+					pg_raft_http_port,
 					peer_count,
 					pg_raft_state_dir ? pg_raft_state_dir : "")));
 
@@ -154,6 +173,8 @@ pg_raft_worker_main(Datum main_arg)
 		}
 	}
 
+	pg_raft_transport_set_extra_fd(transport, -1, NULL, NULL);
+	pg_raft_http_destroy(http);
 	pg_raft_transport_destroy(transport);
 	pg_raft_glue_destroy(glue);
 	ereport(LOG, (errmsg("pg_raft worker shutting down (node_id=%d)", pg_raft_node_id)));
