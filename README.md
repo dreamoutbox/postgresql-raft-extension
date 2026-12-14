@@ -63,6 +63,235 @@ PGPASSWORD=postgres psql -h 127.0.0.1 -p 5001 -U postgres -c "SELECT pg_is_in_re
 ./scripts/reset.sh
 ```
 
+## Using with Docker Compose
+
+You can run a 3-node `pg_raft` cluster in any project using the published `ghcr.io/dreamoutbox/pg_raft` image — no custom `postgresql.conf` is required because the image ships with replication-ready defaults and generates `/etc/pg_raft/pg_raft_env.conf` from environment variables.
+
+### 1. Create `compose.yaml`
+
+```yaml
+x-pg-common: &pg-common
+  image: ghcr.io/dreamoutbox/pg_raft:latest
+  restart: unless-stopped
+  networks:
+    - pg_raft_net
+  healthcheck:
+    test: ["CMD", "pg_isready", "-U", "postgres"]
+    interval: 2s
+    timeout: 2s
+    retries: 30
+
+services:
+  pg1:
+    <<: *pg-common
+    hostname: pg1
+    ports:
+      - "15431:5432"
+      - "18001:8008"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+      PG_RAFT_NODE_ID: "1"
+      PG_RAFT_NODE_NAME: pg1
+      PG_RAFT_PEERS: "1@pg1:7400,2@pg2:7400,3@pg3:7400"
+      PG_RAFT_IS_BOOTSTRAP: "true"
+      PG_RAFT_BOOTSTRAP_PRIMARY: pg1
+      PG_RAFT_REPL_USER: postgres
+      PG_RAFT_REPL_PASSWORD: postgres
+    volumes:
+      - pg1_data:/var/lib/postgresql
+      - pg1_raft:/var/lib/pg_raft
+
+  pg2:
+    <<: *pg-common
+    hostname: pg2
+    ports:
+      - "15432:5432"
+      - "18002:8008"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+      PG_RAFT_NODE_ID: "2"
+      PG_RAFT_NODE_NAME: pg2
+      PG_RAFT_PEERS: "1@pg1:7400,2@pg2:7400,3@pg3:7400"
+      PG_RAFT_IS_BOOTSTRAP: "false"
+      PG_RAFT_BOOTSTRAP_PRIMARY: pg1
+      PG_RAFT_REPL_USER: postgres
+      PG_RAFT_REPL_PASSWORD: postgres
+    volumes:
+      - pg2_data:/var/lib/postgresql
+      - pg2_raft:/var/lib/pg_raft
+
+  pg3:
+    <<: *pg-common
+    hostname: pg3
+    ports:
+      - "15433:5432"
+      - "18003:8008"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+      PG_RAFT_NODE_ID: "3"
+      PG_RAFT_NODE_NAME: pg3
+      PG_RAFT_PEERS: "1@pg1:7400,2@pg2:7400,3@pg3:7400"
+      PG_RAFT_IS_BOOTSTRAP: "false"
+      PG_RAFT_BOOTSTRAP_PRIMARY: pg1
+      PG_RAFT_REPL_USER: postgres
+      PG_RAFT_REPL_PASSWORD: postgres
+    volumes:
+      - pg3_data:/var/lib/postgresql
+      - pg3_raft:/var/lib/pg_raft
+
+networks:
+  pg_raft_net:
+    driver: bridge
+
+volumes:
+  pg1_data:
+  pg1_raft:
+  pg2_data:
+  pg2_raft:
+  pg3_data:
+  pg3_raft:
+```
+
+> **Tip:** To customize PostgreSQL parameters or inspect Raft state on the host, bind-mount `./conf:/etc/postgresql` (include `include = '/etc/pg_raft/pg_raft_env.conf'` in your custom `postgresql.conf`) and `./raft:/var/lib/pg_raft` as shown in this repository's `compose.yaml`. For automatic client routing to the current leader/replicas, add HAProxy using `cluster/haproxy/haproxy.cfg`.
+
+### 2. Start and verify
+
+```bash
+# Start the cluster (pulls ghcr.io/dreamoutbox/pg_raft:latest if not built locally)
+docker compose up -d
+
+# Wait until healthy, then create the SQL inspection extension on the primary
+docker compose exec pg1 psql -U postgres -c "CREATE EXTENSION IF NOT EXISTS pg_raft;"
+
+# Check Raft leadership and peer mesh
+docker compose exec pg1 psql -U postgres -c "SELECT * FROM raft.status();"
+docker compose exec pg1 psql -U postgres -c "SELECT * FROM raft.peers() ORDER BY node_id;"
+
+# Check HTTP health endpoints (200 on leader's /primary, 200 on standbys' /replica)
+curl -i http://127.0.0.1:18001/primary
+curl -i http://127.0.0.1:18002/replica
+```
+
+## Installing on a Non-Docker PostgreSQL 18 Server
+
+To run `pg_raft` on standard (bare-metal or VM) PostgreSQL 18 servers without Docker, repeat steps 1–4 on every node (3+ odd number of nodes recommended).
+
+### 1. Install the extension
+
+Choose either a pre-built release archive (recommended for production servers without a compiler) or a local PGXS build.
+
+#### Option A: Download pre-built binary from GitHub Releases
+
+Download the release tarball and checksum file for your target tag (replace `v0.1.0` with the desired release tag):
+
+```bash
+VERSION=v0.1.0
+curl -fsSLO "https://github.com/dreamoutbox/postgresql-raft-extension/releases/download/${VERSION}/pg_raft-${VERSION}-pg18-linux-amd64.tar.gz"
+curl -fsSLO "https://github.com/dreamoutbox/postgresql-raft-extension/releases/download/${VERSION}/SHA256SUMS"
+sha256sum -c SHA256SUMS
+
+tar -xzf "pg_raft-${VERSION}-pg18-linux-amd64.tar.gz"
+sudo install -m 0755 pg_raft/lib/pg_raft.so /usr/lib/postgresql/18/lib/pg_raft.so
+sudo install -m 0644 pg_raft/extension/pg_raft.control pg_raft/extension/pg_raft--*.sql /usr/share/postgresql/18/extension/
+```
+
+If your PostgreSQL 18 installation uses different directories (non-Debian/Ubuntu distros), install into `$(pg_config --pkglibdir)` and `$(pg_config --sharedir)/extension/`.
+
+#### Option B: Build from source (PGXS)
+
+Install the PostgreSQL 18 development headers and build tools (Debian/Ubuntu example):
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential postgresql-server-dev-18
+```
+
+Compile and install via PGXS (pass `PG_CONFIG=/path/to/pg_config` if multiple PostgreSQL versions are installed):
+
+```bash
+make
+sudo make install
+```
+
+### 2. Create the Raft state directory
+
+```bash
+sudo mkdir -p /var/lib/pg_raft
+sudo chown postgres:postgres /var/lib/pg_raft
+sudo chmod 0700 /var/lib/pg_raft
+```
+
+Ensure the `postgres` user can also create and rename `pg_raft.conf` inside the directory containing `postgresql.conf` (for example `/etc/postgresql/18/main` on Debian/Ubuntu or `$PGDATA`).
+
+### 3. Configure `postgresql.conf` and `pg_hba.conf`
+
+Add the replication prerequisites and `pg_raft` settings to `postgresql.conf` on each node (set a unique `pg_raft.node_id` per node):
+
+```ini
+# Streaming replication and pg_rewind prerequisites
+wal_level = replica
+max_wal_senders = 10
+max_replication_slots = 10
+hot_standby = on
+wal_log_hints = on
+wal_keep_size = 256MB
+
+# Dynamic settings managed at runtime by pg_raft
+include_if_exists = 'pg_raft.conf'
+
+# pg_raft extension
+shared_preload_libraries = 'pg_raft'
+pg_raft.node_id = 1
+pg_raft.peers = '1@10.0.0.11:7400,2@10.0.0.12:7400,3@10.0.0.13:7400'
+pg_raft.listen_port = 7400
+pg_raft.http_port = 8008
+pg_raft.state_dir = '/var/lib/pg_raft'
+pg_raft.election_timeout_ms = 1500
+pg_raft.heartbeat_ms = 150
+pg_raft.replication_conninfo = 'host={host} port=5432 user=postgres password=<password> application_name={appname}'
+```
+
+Allow inter-node client and replication connections in `pg_hba.conf` (e.g. `host replication postgres 10.0.0.0/24 scram-sha-256` and `host all postgres 10.0.0.0/24 scram-sha-256`), and open TCP ports `5432` (PostgreSQL), `7400` (Raft), and `8008` (HTTP health checks) between nodes.
+
+### 4. Bootstrap primary and standbys
+
+1. Start/restart PostgreSQL on node 1 (the initial primary) and install the SQL inspection functions:
+   ```bash
+   sudo systemctl restart postgresql
+   sudo -u postgres psql -c "CREATE EXTENSION IF NOT EXISTS pg_raft;"
+   ```
+2. On each standby node (nodes 2 and 3), stop PostgreSQL, replace `$PGDATA` using `pg_basebackup` from node 1, and move `primary_conninfo` out of `postgresql.auto.conf` so it never overrides `pg_raft.conf` during failover:
+   ```bash
+   sudo systemctl stop postgresql
+   sudo -u postgres rm -rf "$PGDATA"/*
+   sudo -u postgres pg_basebackup \
+     -d "host=10.0.0.11 port=5432 user=postgres password=<password> application_name=pg2" \
+     -D "$PGDATA" -Fp -Xs -P -R
+   # Clear primary_conninfo from postgresql.auto.conf so pg_raft.conf takes precedence
+   # (pg_raft writes primary_conninfo into pg_raft.conf automatically once the node joins Raft)
+   sudo -u postgres sh -c 'printf "# Do not edit this file manually!\n" > "$1/postgresql.auto.conf"' _ "$PGDATA"
+   sudo systemctl start postgresql
+   ```
+3. Verify the cluster on node 1:
+   ```bash
+   sudo -u postgres psql -c "SELECT * FROM raft.status();"
+   sudo -u postgres psql -c "SELECT * FROM raft.peers() ORDER BY node_id;"
+   ```
+
+### 5. Rejoining a crashed or fenced former primary
+
+Outside Docker, `pg_raft` does not automatically run `pg_rewind` before PostgreSQL starts. Do not restart a fenced or crashed former primary directly as a primary:
+
+1. Identify the current Raft leader (`curl http://<peer>:8008/health` or `SELECT * FROM raft.status();` on a live peer).
+2. Run `pg_rewind --target-pgdata="$PGDATA" --source-server="host=<leader> port=5432 user=postgres dbname=postgres"` as `postgres`.
+3. Create `$PGDATA/standby.signal`, clear `primary_conninfo` in `$PGDATA/postgresql.auto.conf`, and start PostgreSQL. (See `docker/entrypoint/find-leader.sh` and `docker/entrypoint/rejoin.sh` for a complete automated wrapper you can adapt for systemd `ExecStartPre`.)
+
 ## SQL API
 
 PostgreSQL reserves the `pg_` prefix for system schemas, so SQL functions live in the `raft` schema:
@@ -82,6 +311,11 @@ Served directly by the `pg_raft` background worker on `pg_raft.http_port` (defau
 - `GET /health` — `200 OK` with JSON status snapshot.
 
 ## GUC Reference
+
+**GUC** stands for **Grand Unified Configuration** — PostgreSQL's built-in configuration system for server parameters set via `postgresql.conf`, `ALTER SYSTEM`, or `-c` command-line flags.
+
+- `postmaster` context: requires a PostgreSQL restart to take effect.
+- `sighup` context: can be reloaded on a running server (`SELECT pg_reload_conf();` or `SIGHUP`).
 
 | Parameter | Context | Default | Description |
 |---|---|---|---|
@@ -142,7 +376,8 @@ With default settings (`heartbeat_ms = 150`, `election_timeout_ms = 1500`):
 ./scripts/test.sh
 
 # Full integration test suite (election, WAL voting, failover, partition, rejoin, routing, durability)
-uv run --project test/integration pytest test/integration
+./scripts/soak.sh
+# OR uv run --project test/integration pytest test/integration
 
 # Randomized soak test (default 30 minutes; use --seconds N for shorter runs)
 ./scripts/soak.sh --minutes 30
@@ -153,6 +388,7 @@ uv run --project test/integration pytest test/integration
 | Script | Purpose |
 |---|---|
 | `scripts/build-image.sh` | Build the `ghcr.io/dreamoutbox/pg_raft` Docker image |
+| `scripts/package-extension.sh [ver]` | Build and package the PG18 extension tarball + `SHA256SUMS` into `dist/` |
 | `scripts/compose-up.sh` | Start `pg1`, `pg2`, `pg3`, and `haproxy` via Docker Compose |
 | `scripts/compose-down.sh` | Stop containers (keeps volumes) |
 | `scripts/reset.sh` | Stop containers, wipe Docker volumes, Raft state, and generated `pg_raft.conf` |

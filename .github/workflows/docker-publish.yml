@@ -1,4 +1,4 @@
-name: Build and Publish Docker Image
+name: Build, Test, and Release
 
 on:
   push:
@@ -27,6 +27,23 @@ jobs:
 
       - name: Run unit, GUC, and pg_regress tests
         run: ./scripts/test.sh
+
+  build-extension:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and package PostgreSQL 18 extension
+        run: ./scripts/package-extension.sh "${{ github.ref_name }}" dist
+
+      - name: Upload extension artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pg-raft-extension
+          path: dist/*
 
   build-and-push:
     needs: test
@@ -74,3 +91,26 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  release:
+    needs:
+      - build-extension
+      - build-and-push
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download extension artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pg-raft-extension
+          path: dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/pg_raft-*.tar.gz
+            dist/SHA256SUMS
