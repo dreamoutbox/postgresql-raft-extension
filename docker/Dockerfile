@@ -25,5 +25,5 @@ COPY --from=builder /usr/share/postgresql/18/extension/pg_raft--*.sql /usr/share
 COPY docker/entrypoint/*.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/*.sh
 
-ENTRYPOINT ["/usr/local/bin/bootstrap-standby.sh"]
+ENTRYPOINT ["/usr/local/bin/pg-raft-entrypoint.sh"]
 CMD ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]

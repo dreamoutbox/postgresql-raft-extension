@@ -72,6 +72,12 @@ bootstrap_standby() {
 main() {
     prepare_bind_dirs
 
+    local bootstrap_only="false"
+    if [ "${1:-}" = "--bootstrap-only" ]; then
+        bootstrap_only="true"
+        shift
+    fi
+
     local is_bootstrap="${PG_RAFT_IS_BOOTSTRAP:-true}"
     local primary="${PG_RAFT_BOOTSTRAP_PRIMARY:-}"
     local repl_user="${PG_RAFT_REPL_USER:-postgres}"
@@ -80,6 +86,10 @@ main() {
 
     if [ "$is_bootstrap" != "true" ] && [ -n "$primary" ] && [ ! -s "$PGDATA/PG_VERSION" ]; then
         bootstrap_standby "$primary" "$repl_user" "$repl_password" "$node_name"
+    fi
+
+    if [ "$bootstrap_only" = "true" ]; then
+        return 0
     fi
 
     exec /usr/local/bin/docker-entrypoint.sh "$@"

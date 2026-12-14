@@ -107,12 +107,12 @@ config and raft state are bind-mounted from `./cluster/...` so they can be inspe
   - [x] `test_partition.py`: isolate leader -> it fences within lease timeout, majority side elects/promotes new leader, at most one writable node at any sample
 - Done when: partition test passes; no point in time with two writable primaries.
 
-### Phase 7: Automatic rejoin of the old leader [STATUS: TODO]
+### Phase 7: Automatic rejoin of the old leader [STATUS: DONE]
 - Goal: a former primary comes back as a standby without manual steps.
 - Tasks:
-  - [ ] `docker/entrypoint/pg-raft-entrypoint.sh` -> `find-leader.sh` (query peers for current Raft leader) -> `rejoin.sh` (if local timeline diverged: `pg_rewind --source-server`, write `standby.signal` and `pg_raft.conf`) -> start postgres
-  - [ ] Handle "no leader reachable" (wait/retry; never self-promote outside Raft)
-  - [ ] `test_rejoin.py`: kill leader, failover, restart old leader -> streaming standby on new timeline, data consistent
+  - [x] `docker/entrypoint/pg-raft-entrypoint.sh` -> `find-leader.sh` (query peers for current Raft leader) -> `rejoin.sh` (if local timeline diverged: `pg_rewind --source-server`, write `standby.signal` and `pg_raft.conf`) -> start postgres
+  - [x] Handle "no leader reachable" (wait/retry; never self-promote outside Raft)
+  - [x] `test_rejoin.py`: kill leader, failover, restart old leader -> streaming standby on new timeline, data consistent
 - Done when: rejoin test passes; old leader's `pg_stat_wal_receiver` shows streaming from the new primary.
 
 ### Phase 8: Health endpoint + HAProxy routing [STATUS: TODO]
