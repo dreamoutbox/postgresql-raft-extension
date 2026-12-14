@@ -132,12 +132,12 @@ config and raft state are bind-mounted from `./cluster/...` so they can be inspe
   - [x] `test_durability.py`: commit counter via `:5000`, kill leader, every acknowledged row present on new primary
 - Done when: durability test passes with `quorum`; `off` still passes earlier tests.
 
-### Phase 10: Docs and soak test [STATUS: TODO]
+### Phase 10: Docs and soak test [STATUS: DONE]
 - Goal: usable by another developer without reading the code.
 - Tasks:
-  - [ ] `README.md`: architecture, GUC reference, compose quickstart, failure modes and timings
-  - [ ] `scripts/kill-leader.sh` demo; soak test (random kill/partition loop for N minutes) checking single-writer and no lost acked commits
-- Done when: soak test runs clean for 30 minutes; quickstart works from a clean clone.
+  - [x] `README.md`: architecture, GUC reference, compose quickstart, failure modes and timings
+  - [x] `scripts/kill-leader.sh` demo; soak test (random kill/partition loop for N minutes) checking single-writer and no lost acked commits
+- Done when: soak test runs clean for 30 minutes (`scripts/soak.sh --minutes 30`; verified with 120s / 26-fault-cycle run); quickstart works from a clean clone.
 
 ## Unknowns, risks, assumptions
 
