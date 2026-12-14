@@ -388,7 +388,7 @@ start_prevote(PgRaftCore *raft, int64_t now_ms)
 }
 
 static void
-advance_leader_commit(PgRaftCore *raft)
+advance_leader_commit(PgRaftCore *raft, int64_t now_ms)
 {
 	int			needed = quorum_size(raft);
 
@@ -410,6 +410,8 @@ advance_leader_commit(PgRaftCore *raft)
 			raft->commit_index = idx;
 			apply_committed_entries(raft);
 			notify_state_change(raft);
+			/* Notify followers of the new commit_index immediately. */
+			broadcast_append_entries(raft, now_ms);
 			break;
 		}
 	}
@@ -809,7 +811,7 @@ pg_raft_core_handle_append_resp(PgRaftCore *raft, int sender_id,
 		if (resp->match_index > raft->peers[peer_idx].match_index)
 			raft->peers[peer_idx].match_index = resp->match_index;
 		raft->peers[peer_idx].next_index = raft->peers[peer_idx].match_index + 1;
-		advance_leader_commit(raft);
+		advance_leader_commit(raft, now_ms);
 		return;
 	}
 
@@ -864,7 +866,7 @@ pg_raft_core_propose(PgRaftCore *raft,
 		*out_index = entry.index;
 
 	if (quorum_size(raft) == 1)
-		advance_leader_commit(raft);
+		advance_leader_commit(raft, now_ms);
 	else
 		broadcast_append_entries(raft, now_ms);
 

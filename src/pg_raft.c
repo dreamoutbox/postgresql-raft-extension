@@ -98,8 +98,8 @@ pg_raft_status(PG_FUNCTION_ARGS)
 {
 	TupleDesc	tupdesc;
 	PgRaftNodeState state;
-	Datum		values[8];
-	bool		nulls[8];
+	Datum		values[10];
+	bool		nulls[10];
 
 	if (get_call_result_type(fcinfo, NULL, &tupdesc) != TYPEFUNC_COMPOSITE)
 		ereport(ERROR, (errmsg("pg_raft_status must return a composite row")));
@@ -118,6 +118,8 @@ pg_raft_status(PG_FUNCTION_ARGS)
 	values[5] = Int64GetDatum((int64) state.commit_index);
 	values[6] = Int64GetDatum((int64) state.last_log_index);
 	values[7] = Int64GetDatum((int64) state.last_log_term);
+	values[8] = CStringGetTextDatum(state.last_action);
+	values[9] = CStringGetTextDatum(state.last_error);
 
 	PG_RETURN_DATUM(HeapTupleGetDatum(heap_form_tuple(tupdesc, values, nulls)));
 }

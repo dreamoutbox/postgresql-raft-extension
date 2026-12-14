@@ -38,6 +38,9 @@ gcc -Wall -Wextra -Werror -Isrc test/unit/wal_position_test.c src/wal_position.c
 gcc -Wall -Wextra -Werror -Isrc test/unit/dns_test.c src/dns.c -o /tmp/dns_test
 /tmp/dns_test
 
+gcc -Wall -Wextra -Werror -Isrc test/unit/raft_cmd_test.c src/raft_cmd.c -o /tmp/raft_cmd_test
+/tmp/raft_cmd_test
+
 rm -rf "$PGDATA_DIR" "$STATE_DIR"
 mkdir -p "$PGDATA_DIR" "$STATE_DIR"
 chown -R postgres:postgres "$PGDATA_DIR" "$STATE_DIR" /build

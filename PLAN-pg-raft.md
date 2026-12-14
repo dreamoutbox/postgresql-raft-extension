@@ -89,13 +89,13 @@ config and raft state are bind-mounted from `./cluster/...` so they can be inspe
   - [x] Bootstrap: current primary uses a shorter initial election timeout
 - Done when: integration test — on fresh cluster start pg1 (the primary) becomes leader; a lagging standby (replay paused) never wins an election.
 
-### Phase 5: Promote on leadership, follow on leader change [STATUS: TODO]
+### Phase 5: Promote on leadership, follow on leader change [STATUS: DONE]
 - Goal: Raft leadership drives PostgreSQL roles automatically.
 - Tasks:
-  - [ ] Leader commits a `PRIMARY(node_id, term)` entry to the Raft log; act only after commit
-  - [ ] `pg_actions`: if leader and in recovery -> `pg_promote` (via SPI in a bgworker DB connection); if follower -> write `primary_conninfo` to `/etc/postgresql/pg_raft.conf` (atomic write) and signal postmaster SIGHUP; `recovery_target_timeline = 'latest'`
-  - [ ] Record actions/errors in shmem + `status.json`
-  - [ ] `test_failover.py`: `docker kill` leader -> new leader promoted, remaining standby streams from it, writes on new primary replicate
+  - [x] Leader commits a `PRIMARY(node_id, term)` entry to the Raft log; act only after commit
+  - [x] `pg_actions`: if leader and in recovery -> `pg_promote` (via SPI in a bgworker DB connection); if follower -> write `primary_conninfo` to `/etc/postgresql/pg_raft.conf` (atomic write) and signal postmaster SIGHUP; `recovery_target_timeline = 'latest'`
+  - [x] Record actions/errors in shmem + `status.json`
+  - [x] `test_failover.py`: `docker kill` leader -> new leader promoted, remaining standby streams from it, writes on new primary replicate
 - Done when: failover test passes repeatedly (e.g. 10 iterations); `cluster/nodeN/conf/pg_raft.conf` shows the new upstream.
 
 ### Phase 6: Fencing (no split-brain) [STATUS: TODO]

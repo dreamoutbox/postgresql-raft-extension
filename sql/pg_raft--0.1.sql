@@ -29,7 +29,9 @@ CREATE FUNCTION raft.status(
     OUT leader_id integer,
     OUT commit_index bigint,
     OUT last_log_index bigint,
-    OUT last_log_term bigint
+    OUT last_log_term bigint,
+    OUT last_action text,
+    OUT last_error text
 )
 RETURNS record
 AS 'MODULE_PATHNAME', 'pg_raft_status'

@@ -6,6 +6,8 @@
 #include "access/xlog.h"
 #include "access/xlogrecovery.h"
 
+#include "pg_actions.h"
+#include "raft_cmd.h"
 #include "raft_glue.h"
 #include "shmem.h"
 #include "storage.h"
@@ -22,9 +24,19 @@ struct PgRaftGlue
 {
 	int			self_id;
 	char		state_dir[256];
+	int			peer_count;
+	PgRaftPeerConfig peers[PG_RAFT_MAX_PEERS];
 	PgRaftCore *core;
 	PgRaftTransport *transport;
 	int64_t		last_status_flush_ms;
+	bool		last_in_recovery;
+	uint64_t	proposed_primary_term;
+	int32_t		committed_primary_id;
+	uint64_t	committed_primary_term;
+	uint64_t	promote_requested_term;
+	int64_t		promote_requested_ms;
+	int32_t		following_leader_id;
+	uint64_t	following_term;
 	char		last_action[PG_RAFT_MSG_MAX];
 	char		last_error[PG_RAFT_MSG_MAX];
 };
@@ -239,10 +251,36 @@ cb_persist_log(const PgRaftLogEntry *entries, size_t count, void *ctx)
 	return true;
 }
 
+static const char *
+find_peer_host(const PgRaftGlue *glue, int node_id)
+{
+	for (int i = 0; i < glue->peer_count; i++)
+	{
+		if (glue->peers[i].node_id == node_id)
+			return glue->peers[i].host;
+	}
+	return NULL;
+}
+
 static void
 cb_on_apply(const PgRaftLogEntry *entry, void *ctx)
 {
 	PgRaftGlue *glue = (PgRaftGlue *) ctx;
+	PgRaftCommand cmd;
+
+	if (pg_raft_cmd_decode(entry->data, entry->data_len, &cmd) &&
+		cmd.type == PG_RAFT_CMD_SET_PRIMARY)
+	{
+		glue->committed_primary_id = cmd.primary_node_id;
+		glue->committed_primary_term = cmd.term;
+		ereport(LOG,
+				(errmsg("pg_raft: node %d committed PRIMARY(node_id=%d, term=%llu) at index=%llu",
+						glue->self_id,
+						cmd.primary_node_id,
+						(unsigned long long) cmd.term,
+						(unsigned long long) entry->index)));
+		return;
+	}
 
 	ereport(LOG,
 			(errmsg("pg_raft: node %d applied log index=%llu term=%llu len=%u",
@@ -358,6 +396,9 @@ pg_raft_glue_create(int self_id,
 
 	glue->self_id = self_id;
 	strlcpy(glue->state_dir, state_dir, sizeof(glue->state_dir));
+	glue->peer_count = peer_count;
+	memcpy(glue->peers, peers, sizeof(PgRaftPeerConfig) * (size_t) peer_count);
+	glue->last_in_recovery = RecoveryInProgress();
 
 	for (int i = 0; i < peer_count; i++)
 		peer_ids[i] = peers[i].node_id;
@@ -523,6 +564,101 @@ pg_raft_glue_on_frame(int sender_id,
 	}
 }
 
+static void
+reconcile_pg_role(PgRaftGlue *glue, int64_t now_ms)
+{
+	PgRaftRole	role = pg_raft_core_role(glue->core);
+	uint64_t	term = pg_raft_core_term(glue->core);
+	bool		in_rec = RecoveryInProgress();
+	char		errbuf[PG_RAFT_MSG_MAX];
+	char		actionbuf[PG_RAFT_MSG_MAX];
+
+	if (in_rec != glue->last_in_recovery)
+	{
+		glue->last_in_recovery = in_rec;
+		publish_state(glue, now_ms);
+	}
+
+	if (role == PG_RAFT_ROLE_LEADER)
+	{
+		if (glue->proposed_primary_term != term)
+		{
+			PgRaftCommand cmd;
+			uint8_t		wire[PG_RAFT_CMD_WIRE_SIZE];
+			size_t		wire_len = 0;
+
+			cmd.type = PG_RAFT_CMD_SET_PRIMARY;
+			cmd.primary_node_id = glue->self_id;
+			cmd.term = term;
+
+			if (pg_raft_cmd_encode(&cmd, wire, sizeof(wire), &wire_len) &&
+				pg_raft_core_propose(glue->core, wire, (uint32_t) wire_len, now_ms, NULL))
+			{
+				glue->proposed_primary_term = term;
+			}
+		}
+
+		/* Act only after PRIMARY(self_id, term) has been committed by quorum. */
+		if (glue->committed_primary_id == glue->self_id &&
+			glue->committed_primary_term == term)
+		{
+			if (in_rec)
+			{
+				if (glue->promote_requested_term != term ||
+					(now_ms - glue->promote_requested_ms) >= 2000)
+				{
+					errbuf[0] = '\0';
+					glue->promote_requested_term = term;
+					glue->promote_requested_ms = now_ms;
+					if (pg_raft_action_promote(term, errbuf, sizeof(errbuf)))
+						pg_raft_glue_set_action(glue, "promote", "");
+					else
+						pg_raft_glue_set_action(glue, "promote_failed", errbuf);
+				}
+			}
+			else if (strcmp(glue->last_action, "primary") != 0)
+			{
+				glue->following_leader_id = 0;
+				pg_raft_glue_set_action(glue, "primary", "");
+			}
+		}
+		return;
+	}
+
+	if (role == PG_RAFT_ROLE_FOLLOWER &&
+		glue->committed_primary_id > 0 &&
+		glue->committed_primary_id != glue->self_id &&
+		glue->committed_primary_term == term)
+	{
+		if (in_rec &&
+			(glue->following_leader_id != glue->committed_primary_id ||
+			 glue->following_term != term))
+		{
+			const char *leader_host = find_peer_host(glue, glue->committed_primary_id);
+			const char *self_host = find_peer_host(glue, glue->self_id);
+
+			errbuf[0] = '\0';
+			if (pg_raft_action_follow(glue->committed_primary_id,
+									  leader_host,
+									  self_host,
+									  term,
+									  errbuf,
+									  sizeof(errbuf)))
+			{
+				glue->following_leader_id = glue->committed_primary_id;
+				glue->following_term = term;
+				snprintf(actionbuf, sizeof(actionbuf), "follow:%s",
+						 leader_host ? leader_host : "unknown");
+				pg_raft_glue_set_action(glue, actionbuf, "");
+			}
+			else
+			{
+				pg_raft_glue_set_action(glue, "follow_failed", errbuf);
+			}
+		}
+	}
+}
+
 void
 pg_raft_glue_tick(PgRaftGlue *glue, int64_t now_ms)
 {
@@ -530,6 +666,7 @@ pg_raft_glue_tick(PgRaftGlue *glue, int64_t now_ms)
 		return;
 
 	pg_raft_core_tick(glue->core, now_ms);
+	reconcile_pg_role(glue, now_ms);
 
 	if (now_ms - glue->last_status_flush_ms >= PG_RAFT_STATUS_FLUSH_MS)
 		publish_state(glue, now_ms);
