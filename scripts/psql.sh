@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+#
+# Open an interactive psql session or execute SQL against a running cluster
+# node container as the postgres superuser.
+#
+# Usage:
+#   ./scripts/psql.sh pg1
+#   ./scripts/psql.sh pg1 -c "SELECT * FROM raft.status();"
+#   ./scripts/psql.sh pg2 -tAc "SELECT pg_is_in_recovery();"
+#
 set -euo pipefail
 
 if [ "$#" -lt 1 ]; then

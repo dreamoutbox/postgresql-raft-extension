@@ -188,6 +188,7 @@ pg_raft_action_configure_primary(int self_id,
 		}
 		snprintf(conf_buf, sizeof(conf_buf),
 				 "# Managed by pg_raft (primary, term %llu, sync_mode=quorum)\n"
+				 "default_transaction_read_only = off\n"
 				 "synchronous_standby_names = '%s'\n"
 				 "synchronous_commit = on\n",
 				 (unsigned long long) term,
@@ -197,6 +198,7 @@ pg_raft_action_configure_primary(int self_id,
 	{
 		snprintf(conf_buf, sizeof(conf_buf),
 				 "# Managed by pg_raft (primary, term %llu, sync_mode=off)\n"
+				 "default_transaction_read_only = off\n"
 				 "synchronous_standby_names = ''\n",
 				 (unsigned long long) term);
 	}

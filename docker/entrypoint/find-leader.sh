@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-set -euo pipefail
-
+#
 # Query configured pg_raft peers to find the current promoted Raft leader.
 # Prints the leader's hostname to stdout and exits 0 if found, or exits 1 if
 # no promoted leader is currently reachable.
+#
+# Usage (inside container):
+#   leader_host="$(/usr/local/bin/find-leader.sh)"
+#   /usr/local/bin/find-leader.sh --peers-reachable
+#   PG_RAFT_NODE_NAME=pg1 /usr/local/bin/find-leader.sh
+#
+set -euo pipefail
 
 CONF_FILE="${PG_RAFT_CONF_FILE:-/etc/postgresql/postgresql.conf}"
 SELF_NAME="${PG_RAFT_NODE_NAME:-$(hostname)}"
@@ -43,8 +49,28 @@ is_promoted_primary() {
     local res
     res="$(PGPASSWORD="$REPL_PASSWORD" PGCONNECT_TIMEOUT=2 \
         psql -h "$host" -p 5432 -U "$REPL_USER" -d postgres -tAc \
-        "SELECT pg_is_in_recovery();" 2>/dev/null || true)"
-    [ "$res" = "f" ]
+        "SELECT (NOT pg_is_in_recovery()) AND current_setting('default_transaction_read_only') = 'off';" 2>/dev/null || true)"
+    [ "$res" = "t" ]
+}
+
+# Return 0 if at least one remote peer resolves on the cluster network (distinguishes
+# multi-node recovery from a network-isolated container).
+check_peers_reachable() {
+    local spec="$1"
+    local entry rest host
+    IFS=',' read -r -a entries <<< "$spec"
+    for entry in "${entries[@]}"; do
+        entry="${entry//[[:space:]]/}"
+        [ -z "$entry" ] && continue
+        rest="${entry#*@}"
+        host="${rest%%:*}"
+        [ "$host" = "$SELF_NAME" ] && continue
+
+        if getent ahostsv4 "$host" >/dev/null 2>&1; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 main() {
@@ -53,6 +79,11 @@ main() {
     if [ -z "$spec" ]; then
         echo "find-leader: no pg_raft.peers configured" >&2
         exit 1
+    fi
+
+    if [ "${1:-}" = "--peers-reachable" ]; then
+        check_peers_reachable "$spec"
+        exit $?
     fi
 
     local entry id rest host role leader_id leader_host

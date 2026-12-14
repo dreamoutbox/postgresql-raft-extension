@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+#
+# Simulate a network partition by disconnecting or reconnecting a node container
+# from the Docker Compose cluster network.
+#
+# Usage:
+#   ./scripts/partition.sh pg1
+#   ./scripts/partition.sh isolate pg1
+#   ./scripts/partition.sh heal pg1
+#
 set -euo pipefail
 
 NETWORK_NAME="${PG_RAFT_NETWORK:-postgresql-raft-extension_pg_raft_net}"

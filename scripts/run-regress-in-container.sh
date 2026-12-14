@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+#
+# Container-side test runner invoked by scripts/test.sh. Compiles and runs all
+# standalone C unit tests, verifies GUC check-hook rejections, boots a temporary
+# PostgreSQL 18 instance with pg_raft preloaded, and executes make installcheck.
+#
+# Usage (inside builder container):
+#   /usr/local/bin/run-regress-in-container.sh
+#
 set -euo pipefail
 
 PGDATA_DIR="/tmp/pg_raft_regress_data"

@@ -129,6 +129,8 @@ uv run --project test/integration pytest test/integration
 | `scripts/compose-down.sh` | Stop containers (keeps volumes) |
 | `scripts/reset.sh` | Stop containers, wipe Docker volumes, Raft state, and generated `pg_raft.conf` |
 | `scripts/psql.sh <node>` | Open `psql` inside `pg1`, `pg2`, or `pg3` |
+| `scripts/cluster-info.sh` | Print cluster status, Raft state, replication lag, peer mesh, and HAProxy targets |
+| `scripts/test-rw.sh` | Verify leader supports read+write and all followers are read-only |
 | `scripts/partition.sh [isolate\|heal] <node>` | Disconnect or reconnect a node from the Docker cluster network |
 | `scripts/kill-leader.sh [--rejoin]` | Demo failover by killing the active leader (and optionally rejoining it) |
 | `scripts/test.sh` | Run C unit tests, GUC validation, and `pg_regress` |

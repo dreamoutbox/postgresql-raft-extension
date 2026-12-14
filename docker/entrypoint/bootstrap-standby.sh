@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+#
+# Initialize an empty standby PGDATA via pg_basebackup from the bootstrap
+# primary and write primary_conninfo into /etc/postgresql/pg_raft.conf.
+#
+# Usage (inside container):
+#   /usr/local/bin/bootstrap-standby.sh --bootstrap-only
+#   /usr/local/bin/bootstrap-standby.sh postgres -c config_file=/etc/postgresql/postgresql.conf
+#
 set -euo pipefail
 
 # Ensure bind-mounted config and raft state directories are writable by postgres

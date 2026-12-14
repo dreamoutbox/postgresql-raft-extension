@@ -1,17 +1,40 @@
 #!/usr/bin/env bash
+#
+# Demo script: find the current promoted Raft leader, hard-kill it (SIGKILL),
+# wait for a surviving node to be elected and promoted, and optionally restart
+# the old leader (--rejoin) to trigger automatic pg_rewind rejoin.
+#
+# Usage:
+#   ./scripts/kill-leader.sh
+#   ./scripts/kill-leader.sh --rejoin
+#
 set -euo pipefail
 
-# Demo script: find the current Raft leader, hard-kill it, wait for a new
-# leader to be elected and promoted, and optionally restart the old leader
-# to demonstrate automatic pg_rewind rejoin.
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 REJOIN="false"
 if [ "${1:-}" = "--rejoin" ]; then
     REJOIN="true"
 fi
 
+node_status_json() {
+    case "$1" in
+        pg1) echo "${ROOT_DIR}/cluster/node1/raft/status.json" ;;
+        pg2) echo "${ROOT_DIR}/cluster/node2/raft/status.json" ;;
+        pg3) echo "${ROOT_DIR}/cluster/node3/raft/status.json" ;;
+        *)   echo "" ;;
+    esac
+}
+
 find_current_leader() {
     for node in pg1 pg2 pg3; do
+        local in_rec
+        in_rec="$(docker exec "$node" psql -U postgres -d postgres -tAc \
+            "SELECT pg_is_in_recovery();" 2>/dev/null || true)"
+        if [ "$in_rec" != "f" ]; then
+            continue
+        fi
+
         local row
         row="$(docker exec "$node" psql -U postgres -d postgres -tAc \
             "SELECT role, term, pg_is_in_recovery() FROM raft.status();" 2>/dev/null || true)"
@@ -19,13 +42,25 @@ find_current_leader() {
             printf '%s %s\n' "$node" "$row"
             return 0
         fi
+
+        # Fallback when CREATE EXTENSION pg_raft has not been run in SQL yet.
+        local status_file role term
+        status_file="$(node_status_json "$node")"
+        if [ -r "$status_file" ]; then
+            role="$(awk -F'"' '/"role"/ {print $4}' "$status_file" || true)"
+            term="$(awk -F'[:, ]+' '/"term"/ {print $3}' "$status_file" || true)"
+            if [ "$role" = "leader" ]; then
+                printf '%s leader|%s|f\n' "$node" "${term:-?}"
+                return 0
+            fi
+        fi
     done
     return 1
 }
 
 leader_info="$(find_current_leader || true)"
 if [ -z "$leader_info" ]; then
-    echo "No active promoted Raft leader found. Is the cluster running with CREATE EXTENSION pg_raft?" >&2
+    echo "No active promoted Raft leader found. Is the cluster running?" >&2
     exit 1
 fi
 

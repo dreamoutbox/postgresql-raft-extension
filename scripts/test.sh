@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+#
+# Build the extension builder image and run all C unit tests, GUC validation
+# checks, and pg_regress (make installcheck) inside a clean container.
+#
+# Usage:
+#   ./scripts/test.sh
+#
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

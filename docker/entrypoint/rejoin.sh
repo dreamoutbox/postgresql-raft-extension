@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
+#
+# Rewind a former primary's PGDATA against the current Raft leader using
+# pg_rewind (running single-user crash recovery first if needed) and configure
+# standby.signal and /etc/postgresql/pg_raft.conf to follow the leader.
+#
+# Usage (inside container):
+#   /usr/local/bin/rejoin.sh <leader_host>
+#   /usr/local/bin/rejoin.sh pg2
+#
 set -euo pipefail
-
-# Rewind a former primary's PGDATA against the current Raft leader and
-# configure it to start as a streaming standby on the latest timeline.
 
 if [ "$#" -lt 1 ]; then
     echo "Usage: $0 <leader_host>" >&2
@@ -75,16 +81,32 @@ write_standby_config() {
     mv "${PG_RAFT_CONF}.tmp" "$PG_RAFT_CONF"
 }
 
+fallback_basebackup() {
+    echo "rejoin: pg_rewind could not rewind against ${LEADER_HOST}; falling back to pg_basebackup..." >&2
+    rm -rf "${PGDATA:?}"/*
+    chown -R postgres:postgres "$PGDATA"
+    chmod 0700 "$PGDATA"
+
+    gosu postgres pg_basebackup \
+        -d "$REPL_CONNSTR" \
+        -D "$PGDATA" \
+        -Fp \
+        -Xs \
+        -P
+}
+
 main() {
     mkdir -p "$PGDATA"
     chown -R postgres:postgres "$PGDATA"
     chmod 0700 "$PGDATA"
 
     ensure_clean_target_shutdown
-    run_pg_rewind_with_retry
+    if ! run_pg_rewind_with_retry; then
+        fallback_basebackup
+    fi
     write_standby_config
 
-    echo "rejoin: ${NODE_NAME} rewound and configured to follow ${LEADER_HOST}"
+    echo "rejoin: ${NODE_NAME} rejoined and configured to follow ${LEADER_HOST}"
 }
 
 main "$@"

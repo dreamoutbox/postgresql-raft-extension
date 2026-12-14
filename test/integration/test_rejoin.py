@@ -148,3 +148,50 @@ def test_partitioned_leader_waits_and_auto_rejoins_after_heal(fresh_cluster: lis
     assert is_in_recovery("pg1")
     _wait_for_wal_receiver_streaming("pg1", new_leader, timeout_s=20.0)
     _wait_for_tags("pg1", ["before_partition", "during_partition"])
+
+
+def test_double_kill_auto_recovers(fresh_cluster: list[str]) -> None:
+    nodes = fresh_cluster
+    leader1, statuses1 = wait_for_single_leader(nodes, timeout_s=15.0)
+    assert leader1 == "pg1"
+
+    execute(
+        "pg1",
+        "CREATE TABLE IF NOT EXISTS rejoin_items(id serial PRIMARY KEY, tag text);"
+        "INSERT INTO rejoin_items(tag) VALUES ('double_kill_1');",
+    )
+    _wait_for_tags("pg2", ["double_kill_1"])
+    _wait_for_tags("pg3", ["double_kill_1"])
+
+    # Kill first leader, wait for second leader to promote.
+    kill_node("pg1")
+    leader2, _ = wait_for_single_leader(
+        ["pg2", "pg3"],
+        timeout_s=10.0,
+        min_term=statuses1["pg1"].term + 1,
+        exclude_node_id=NODE_IDS["pg1"],
+    )
+    _wait_for_promoted(leader2, timeout_s=10.0)
+    execute(leader2, "INSERT INTO rejoin_items(tag) VALUES ('double_kill_2');")
+
+    # Kill second leader BEFORE first leader comes back (leaving only 1 standby running).
+    kill_node(leader2)
+
+    # Start both killed leaders back -> must break deadlock automatically without manual steps!
+    start_node("pg1")
+    start_node(leader2)
+
+    wait_for_sql_ready(nodes, timeout_s=45.0)
+    final_leader, _ = wait_for_single_leader(nodes, timeout_s=25.0)
+    _wait_for_promoted(final_leader, timeout_s=15.0)
+
+    # Ensure final leader is writable (read-only recovery guard cleared) and standbys stream.
+    execute(final_leader, "INSERT INTO rejoin_items(tag) VALUES ('double_kill_3');")
+    for n in nodes:
+        if n != final_leader:
+            _wait_for_wal_receiver_streaming(n, final_leader, timeout_s=25.0)
+            _wait_for_tags(
+                n,
+                ["double_kill_1", "double_kill_2", "double_kill_3"],
+                timeout_s=15.0,
+            )

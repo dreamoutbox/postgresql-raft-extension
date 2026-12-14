@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+#
+# Tear down the entire Docker Compose cluster and wipe all PostgreSQL data
+# volumes, host-mounted Raft state files, and generated pg_raft.conf files.
+#
+# Usage:
+#   ./scripts/reset.sh
+#
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
