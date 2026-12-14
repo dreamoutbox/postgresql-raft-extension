@@ -1,0 +1,24 @@
+# Runtime cluster state (bind-mounted into containers)
+cluster/node*/raft/*
+!cluster/node*/raft/.gitkeep
+cluster/node*/conf/pg_raft.conf
+cluster/node*/conf/pg_raft.conf.tmp
+
+# Build artifacts
+*.o
+*.so
+*.bc
+*.a
+test/unit/*_test
+
+# pg_regress outputs
+regression.diffs
+regression.out
+results/
+tmp_check/
+
+# Python / uv
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc

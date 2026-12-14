@@ -1,0 +1,84 @@
+x-pg-common: &pg-common
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  image: pg-raft-pg18:dev
+  restart: unless-stopped
+  command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+  networks:
+    - pg_raft_net
+  healthcheck:
+    test: ["CMD", "pg_isready", "-U", "postgres"]
+    interval: 2s
+    timeout: 2s
+    retries: 30
+
+services:
+  pg1:
+    <<: *pg-common
+    container_name: pg1
+    hostname: pg1
+    ports:
+      - "15431:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+      PG_RAFT_NODE_NAME: pg1
+      PG_RAFT_IS_BOOTSTRAP: "true"
+      PG_RAFT_BOOTSTRAP_PRIMARY: pg1
+      PG_RAFT_REPL_USER: postgres
+      PG_RAFT_REPL_PASSWORD: postgres
+    volumes:
+      - pg1_data:/var/lib/postgresql
+      - ./cluster/node1/conf:/etc/postgresql
+      - ./cluster/node1/raft:/var/lib/pg_raft
+
+  pg2:
+    <<: *pg-common
+    container_name: pg2
+    hostname: pg2
+    ports:
+      - "15432:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+      PG_RAFT_NODE_NAME: pg2
+      PG_RAFT_IS_BOOTSTRAP: "false"
+      PG_RAFT_BOOTSTRAP_PRIMARY: pg1
+      PG_RAFT_REPL_USER: postgres
+      PG_RAFT_REPL_PASSWORD: postgres
+    volumes:
+      - pg2_data:/var/lib/postgresql
+      - ./cluster/node2/conf:/etc/postgresql
+      - ./cluster/node2/raft:/var/lib/pg_raft
+
+  pg3:
+    <<: *pg-common
+    container_name: pg3
+    hostname: pg3
+    ports:
+      - "15433:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+      PG_RAFT_NODE_NAME: pg3
+      PG_RAFT_IS_BOOTSTRAP: "false"
+      PG_RAFT_BOOTSTRAP_PRIMARY: pg1
+      PG_RAFT_REPL_USER: postgres
+      PG_RAFT_REPL_PASSWORD: postgres
+    volumes:
+      - pg3_data:/var/lib/postgresql
+      - ./cluster/node3/conf:/etc/postgresql
+      - ./cluster/node3/raft:/var/lib/pg_raft
+
+networks:
+  pg_raft_net:
+    driver: bridge
+
+volumes:
+  pg1_data:
+  pg2_data:
+  pg3_data:

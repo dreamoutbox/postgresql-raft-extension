@@ -41,14 +41,14 @@ config and raft state are bind-mounted from `./cluster/...` so they can be inspe
 
 ## Phases
 
-### Phase 0: Docker dev environment with plain streaming replication [STATUS: TODO]
+### Phase 0: Docker dev environment with plain streaming replication [STATUS: DONE]
 - Goal: 3-node PG18 cluster (1 primary, 2 streaming standbys) running from compose, config on host.
 - Tasks:
-  - [ ] `docker/Dockerfile` (multi-stage, `postgres:18` base; build stage empty for now)
-  - [ ] `compose.yaml`: `pg1..pg3` on a private network, named data volumes at `/var/lib/postgresql`, bind mounts `./cluster/nodeN/conf -> /etc/postgresql`, `./cluster/nodeN/raft`; `restart: unless-stopped`; start with `-c config_file=/etc/postgresql/postgresql.conf`
-  - [ ] `cluster/nodeN/conf/postgresql.conf` with `wal_level=replica`, `hot_standby=on`, `wal_log_hints=on`, `include_if_exists = 'pg_raft.conf'`; `pg_hba.conf` allowing replication on the compose network
-  - [ ] `docker/entrypoint/bootstrap-standby.sh`: on empty PGDATA for a non-bootstrap node, `pg_basebackup -R` from the bootstrap node
-  - [ ] `scripts/`: `build-image.sh`, `compose-up.sh`, `compose-down.sh`, `reset.sh` (wipe volumes + raft dirs), `psql.sh <node>`
+  - [x] `docker/Dockerfile` (multi-stage, `postgres:18` base; build stage empty for now)
+  - [x] `compose.yaml`: `pg1..pg3` on a private network, named data volumes at `/var/lib/postgresql`, bind mounts `./cluster/nodeN/conf -> /etc/postgresql`, `./cluster/nodeN/raft`; `restart: unless-stopped`; start with `-c config_file=/etc/postgresql/postgresql.conf`
+  - [x] `cluster/nodeN/conf/postgresql.conf` with `wal_level=replica`, `hot_standby=on`, `wal_log_hints=on`, `include_if_exists = 'pg_raft.conf'`; `pg_hba.conf` allowing replication on the compose network
+  - [x] `docker/entrypoint/bootstrap-standby.sh`: on empty PGDATA for a non-bootstrap node, `pg_basebackup -R` from the bootstrap node
+  - [x] `scripts/`: `build-image.sh`, `compose-up.sh`, `compose-down.sh`, `reset.sh` (wipe volumes + raft dirs), `psql.sh <node>`
 - Done when: `scripts/compose-up.sh` brings up the cluster; `pg_stat_replication` on pg1 shows 2 streaming standbys; editing a file under `cluster/` is visible in the container.
 
 ### Phase 1: Extension skeleton, GUCs, idle background worker [STATUS: TODO]
