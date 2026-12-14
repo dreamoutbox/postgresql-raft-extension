@@ -1,0 +1,4 @@
+comment = 'Built-in Raft consensus and automatic failover for PostgreSQL'
+default_version = '0.1'
+module_pathname = '$libdir/pg_raft'
+relocatable = false

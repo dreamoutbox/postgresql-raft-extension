@@ -51,20 +51,20 @@ config and raft state are bind-mounted from `./cluster/...` so they can be inspe
   - [x] `scripts/`: `build-image.sh`, `compose-up.sh`, `compose-down.sh`, `reset.sh` (wipe volumes + raft dirs), `psql.sh <node>`
 - Done when: `scripts/compose-up.sh` brings up the cluster; `pg_stat_replication` on pg1 shows 2 streaming standbys; editing a file under `cluster/` is visible in the container.
 
-### Phase 1: Extension skeleton, GUCs, idle background worker [STATUS: TODO]
+### Phase 1: Extension skeleton, GUCs, idle background worker [STATUS: DONE]
 - Goal: `pg_raft` builds via PGXS, loads via `shared_preload_libraries`, starts a bgworker.
 - Tasks:
-  - [ ] `Makefile`, `pg_raft.control`, `sql/pg_raft--0.1.sql` with `pg_raft.version()`
-  - [ ] GUCs: `pg_raft.node_id`, `pg_raft.peers` (`1@pg1:7400,2@pg2:7400,3@pg3:7400`), `pg_raft.listen_port`, `pg_raft.state_dir`, `pg_raft.election_timeout_ms`, `pg_raft.heartbeat_ms`, `pg_raft.replication_conninfo` template; validate in check hooks
-  - [ ] Bgworker main loop (latch wait + SIGTERM/SIGHUP handling), logs startup
-  - [ ] Build stage in Dockerfile compiles and installs the extension; `scripts/test.sh` runs `make installcheck` in a container
-  - [ ] `test/regress/`: `CREATE EXTENSION`, `version()`, GUC parsing
+  - [x] `Makefile`, `pg_raft.control`, `sql/pg_raft--0.1.sql` with `raft.version()` (PostgreSQL reserves the `pg_` prefix for system schemas, so SQL objects live in schema `raft`)
+  - [x] GUCs: `pg_raft.node_id`, `pg_raft.peers` (`1@pg1:7400,2@pg2:7400,3@pg3:7400`), `pg_raft.listen_port`, `pg_raft.state_dir`, `pg_raft.election_timeout_ms`, `pg_raft.heartbeat_ms`, `pg_raft.replication_conninfo` template; validate in check hooks
+  - [x] Bgworker main loop (latch wait + SIGTERM/SIGHUP handling), logs startup
+  - [x] Build stage in Dockerfile compiles and installs the extension; `scripts/test.sh` runs `make installcheck` in a container
+  - [x] `test/regress/`: `CREATE EXTENSION`, `version()`, GUC parsing
 - Done when: image builds; bgworker visible in `pg_stat_activity` on all nodes; `scripts/test.sh` passes regress tests.
 
 ### Phase 2: Shared memory status + peer TCP transport [STATUS: TODO]
 - Goal: every node keeps live connections to all peers and exposes their state via SQL.
 - Tasks:
-  - [ ] Shared memory struct (LWLock-protected) for node/peer status; `pg_raft.peers()` SRF
+  - [ ] Shared memory struct (LWLock-protected) for node/peer status; `raft.peers()` SRF
   - [ ] Listener socket + outbound connects, non-blocking, in the `WaitEventSet`; reconnect with backoff
   - [ ] Frame codec (header: type, length, sender id, term) + PING/PONG
   - [ ] `test/unit/frame_test.c` (encode/decode, partial reads, oversized frames); wire into `scripts/test.sh`
@@ -76,7 +76,7 @@ config and raft state are bind-mounted from `./cluster/...` so they can be inspe
   - [ ] Vendor `willemt/raft` at a pinned commit under `vendor/raft/`
   - [ ] `raft_glue`: callbacks for send RequestVote/AppendEntries, apply, persist term/vote, log append/pop; periodic `raft_periodic` tick
   - [ ] `storage`: term/voted_for and log under `pg_raft.state_dir` with fsync + atomic rename; human-readable `status.json` dump for inspection
-  - [ ] `pg_raft.status()` (node id, role, term, leader id, commit index)
+  - [ ] `raft.status()` (node id, role, term, leader id, commit index)
   - [ ] `test/unit/storage_test.c` (round-trip, torn-write recovery)
   - [ ] `test/integration/` scaffold (pytest via `uv`): `test_election.py` — single leader, `docker stop` leader -> new leader within 2 × election timeout, term persists across restart
 - Done when: integration election test and unit tests pass; `cluster/nodeN/raft/status.json` reflects role/term.

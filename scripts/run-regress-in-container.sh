@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PGDATA_DIR="/tmp/pg_raft_regress_data"
+STATE_DIR="/tmp/pg_raft_regress_state"
+
+assert_invalid_guc() {
+    local desc="$1"
+    shift
+    if gosu postgres postgres -D "$PGDATA_DIR" -c shared_preload_libraries=pg_raft "$@" -C pg_raft.node_id >/dev/null 2>&1; then
+        echo "FAIL: expected invalid GUC to be rejected: $desc" >&2
+        exit 1
+    fi
+    echo "PASS: rejected invalid GUC ($desc)"
+}
+
+cleanup() {
+    gosu postgres pg_ctl -D "$PGDATA_DIR" -m immediate stop >/dev/null 2>&1 || true
+    rm -rf "$PGDATA_DIR" "$STATE_DIR"
+}
+trap cleanup EXIT
+
+rm -rf "$PGDATA_DIR" "$STATE_DIR"
+mkdir -p "$PGDATA_DIR" "$STATE_DIR"
+chown -R postgres:postgres "$PGDATA_DIR" "$STATE_DIR" /build
+
+gosu postgres initdb -D "$PGDATA_DIR" -U postgres --auth=trust >/dev/null
+
+# Verify GUC check hooks reject malformed configurations.
+assert_invalid_guc "missing @" -c "pg_raft.peers=1pg1:7400"
+assert_invalid_guc "missing port" -c "pg_raft.peers=1@pg1"
+assert_invalid_guc "port out of range" -c "pg_raft.peers=1@pg1:70000"
+assert_invalid_guc "duplicate node_id" -c "pg_raft.peers=1@pg1:7400,1@pg2:7400"
+assert_invalid_guc "trailing comma" -c "pg_raft.peers=1@pg1:7400,"
+assert_invalid_guc "empty state_dir" -c "pg_raft.state_dir="
+assert_invalid_guc "conninfo missing {host}" -c "pg_raft.replication_conninfo=port=5432"
+
+cat >> "$PGDATA_DIR/postgresql.conf" <<EOF
+shared_preload_libraries = 'pg_raft'
+pg_raft.node_id = 1
+pg_raft.peers = '1@127.0.0.1:7400,2@127.0.0.1:7401'
+pg_raft.listen_port = 7400
+pg_raft.state_dir = '${STATE_DIR}'
+pg_raft.election_timeout_ms = 1500
+pg_raft.heartbeat_ms = 150
+EOF
+
+gosu postgres pg_ctl -D "$PGDATA_DIR" -l /tmp/pg_regress.log -w start
+
+cd /build
+if ! gosu postgres make installcheck PGUSER=postgres; then
+    echo "--- regression.diffs ---" >&2
+    cat /build/test/regress/regression.diffs >&2 || true
+    echo "--- postgres log ---" >&2
+    cat /tmp/pg_regress.log >&2 || true
+    exit 1
+fi
