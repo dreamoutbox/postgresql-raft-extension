@@ -11,52 +11,13 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=lib/cluster-common.sh
+source "${ROOT_DIR}/scripts/lib/cluster-common.sh"
 
 REJOIN="false"
 if [ "${1:-}" = "--rejoin" ]; then
     REJOIN="true"
 fi
-
-node_status_json() {
-    case "$1" in
-        pg1) echo "${ROOT_DIR}/cluster/node1/raft/status.json" ;;
-        pg2) echo "${ROOT_DIR}/cluster/node2/raft/status.json" ;;
-        pg3) echo "${ROOT_DIR}/cluster/node3/raft/status.json" ;;
-        *)   echo "" ;;
-    esac
-}
-
-find_current_leader() {
-    for node in pg1 pg2 pg3; do
-        local in_rec
-        in_rec="$(docker exec "$node" psql -U postgres -d postgres -tAc \
-            "SELECT pg_is_in_recovery();" 2>/dev/null || true)"
-        if [ "$in_rec" != "f" ]; then
-            continue
-        fi
-
-        local row
-        row="$(docker exec "$node" psql -U postgres -d postgres -tAc \
-            "SELECT role, term, pg_is_in_recovery() FROM raft.status();" 2>/dev/null || true)"
-        if [[ "$row" == leader\|*\|f ]]; then
-            printf '%s %s\n' "$node" "$row"
-            return 0
-        fi
-
-        # Fallback when CREATE EXTENSION pg_raft has not been run in SQL yet.
-        local status_file role term
-        status_file="$(node_status_json "$node")"
-        if [ -r "$status_file" ]; then
-            role="$(awk -F'"' '/"role"/ {print $4}' "$status_file" || true)"
-            term="$(awk -F'[:, ]+' '/"term"/ {print $3}' "$status_file" || true)"
-            if [ "$role" = "leader" ]; then
-                printf '%s leader|%s|f\n' "$node" "${term:-?}"
-                return 0
-            fi
-        fi
-    done
-    return 1
-}
 
 leader_info="$(find_current_leader || true)"
 if [ -z "$leader_info" ]; then

@@ -40,23 +40,24 @@
 Prerequisites: Docker (with Compose v2) and `uv` (for integration/soak tests).
 
 ```bash
-# 1. Build the PG18 + pg_raft image and start the 3-node cluster + HAProxy
+# 1. Build the PG18 + pg_raft image, start the 3-node cluster + HAProxy,
+#    wait for PostgreSQL readiness, and run CREATE EXTENSION IF NOT EXISTS pg_raft
 ./scripts/build-image.sh
 ./scripts/compose-up.sh
 
-# 2. Create the SQL inspection functions on the primary (replicates to standbys)
-./scripts/psql.sh pg1 -c "CREATE EXTENSION IF NOT EXISTS pg_raft;"
-
-# 3. Inspect cluster status and peer mesh
+# 2. Inspect cluster status and peer mesh
 ./scripts/psql.sh pg1 -c "SELECT * FROM raft.status();"
 ./scripts/psql.sh pg1 -c "SELECT * FROM raft.peers() ORDER BY node_id;"
 cat cluster/node1/raft/status.json
 
-# 4. Connect through HAProxy (:5000 always routes to the writable primary, :5001 to replicas)
+# 3. Connect through HAProxy (:5000 always routes to the writable primary, :5001 to replicas)
 PGPASSWORD=postgres psql -h 127.0.0.1 -p 5000 -U postgres -c "SELECT pg_is_in_recovery();"
 PGPASSWORD=postgres psql -h 127.0.0.1 -p 5001 -U postgres -c "SELECT pg_is_in_recovery();"
 
-# 5. Trigger a live failover and watch automatic pg_rewind rejoin
+# 4. Planned graceful switchover (CHECKPOINT -> WAL sync -> clean stop -> auto rejoin)
+./scripts/switchover.sh
+
+# 5. Or simulate a hard crash (SIGKILL) failover and automatic pg_rewind rejoin
 ./scripts/kill-leader.sh --rejoin
 
 # 6. Tear down and wipe all volumes and Raft state
@@ -389,13 +390,14 @@ With default settings (`heartbeat_ms = 150`, `election_timeout_ms = 1500`):
 |---|---|
 | `scripts/build-image.sh` | Build the `ghcr.io/dreamoutbox/pg_raft` Docker image |
 | `scripts/package-extension.sh [ver]` | Build and package the PG18 extension tarball + `SHA256SUMS` into `dist/` |
-| `scripts/compose-up.sh` | Start `pg1`, `pg2`, `pg3`, and `haproxy` via Docker Compose |
+| `scripts/compose-up.sh` | Start `pg1`, `pg2`, `pg3`, and `haproxy`, wait for PG readiness, and install `pg_raft` extension |
 | `scripts/compose-down.sh` | Stop containers (keeps volumes) |
 | `scripts/reset.sh` | Stop containers, wipe Docker volumes, Raft state, and generated `pg_raft.conf` |
 | `scripts/psql.sh <node>` | Open `psql` inside `pg1`, `pg2`, or `pg3` |
 | `scripts/cluster-info.sh` | Print cluster status, Raft state, replication lag, peer mesh, and HAProxy targets |
 | `scripts/test-rw.sh` | Verify leader supports read+write and all followers are read-only |
 | `scripts/partition.sh [isolate\|heal] <node>` | Disconnect or reconnect a node from the Docker cluster network |
+| `scripts/switchover.sh [--no-rejoin]` | Planned graceful leader switchover (`CHECKPOINT`, WAL catch-up, clean stop, automatic rejoin) |
 | `scripts/kill-leader.sh [--rejoin]` | Demo failover by killing the active leader (and optionally rejoining it) |
 | `scripts/test.sh` | Run C unit tests, GUC validation, and `pg_regress` |
 | `scripts/soak.sh [--minutes N \| --seconds N]` | Run the randomized kill/partition/rejoin soak test |
