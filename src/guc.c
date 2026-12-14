@@ -2,6 +2,7 @@
 
 #include "utils/guc.h"
 
+#include "fence.h"
 #include "guc.h"
 #include "peer_config.h"
 #include "pg_raft.h"
@@ -13,6 +14,13 @@ char	   *pg_raft_state_dir = NULL;
 int			pg_raft_election_timeout_ms = PG_RAFT_DEFAULT_ELECTION_TIMEOUT_MS;
 int			pg_raft_heartbeat_ms = PG_RAFT_DEFAULT_HEARTBEAT_MS;
 char	   *pg_raft_replication_conninfo = NULL;
+int			pg_raft_fence_mode = PG_RAFT_FENCE_SHUTDOWN;
+
+static const struct config_enum_entry fence_mode_options[] = {
+	{"shutdown", PG_RAFT_FENCE_SHUTDOWN, false},
+	{"read_only", PG_RAFT_FENCE_READ_ONLY, false},
+	{NULL, 0, false}
+};
 
 static bool
 check_peers_guc(char **newval, void **extra, GucSource source)
@@ -154,6 +162,18 @@ pg_raft_register_gucs(void)
 							   check_replication_conninfo_guc,
 							   NULL,
 							   NULL);
+
+	DefineCustomEnumVariable("pg_raft.fence_mode",
+							 "Fencing action when a primary loses Raft leadership or quorum.",
+							 NULL,
+							 &pg_raft_fence_mode,
+							 PG_RAFT_FENCE_SHUTDOWN,
+							 fence_mode_options,
+							 PGC_SIGHUP,
+							 0,
+							 NULL,
+							 NULL,
+							 NULL);
 
 	MarkGUCPrefixReserved("pg_raft");
 }

@@ -12,6 +12,7 @@ OBJS = \
 	src/shmem.o \
 	src/transport.o \
 	src/pg_actions.o \
+	src/fence.o \
 	src/raft_glue.o \
 	src/worker.o
 

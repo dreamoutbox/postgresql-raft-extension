@@ -6,6 +6,8 @@
 #include "access/xlog.h"
 #include "access/xlogrecovery.h"
 
+#include "fence.h"
+#include "guc.h"
 #include "pg_actions.h"
 #include "raft_cmd.h"
 #include "raft_glue.h"
@@ -28,8 +30,12 @@ struct PgRaftGlue
 	PgRaftPeerConfig peers[PG_RAFT_MAX_PEERS];
 	PgRaftCore *core;
 	PgRaftTransport *transport;
+	int			election_timeout_ms;
+	int			heartbeat_ms;
 	int64_t		last_status_flush_ms;
 	bool		last_in_recovery;
+	bool		was_ever_leader;
+	bool		fenced;
 	uint64_t	proposed_primary_term;
 	int32_t		committed_primary_id;
 	uint64_t	committed_primary_term;
@@ -398,6 +404,8 @@ pg_raft_glue_create(int self_id,
 	strlcpy(glue->state_dir, state_dir, sizeof(glue->state_dir));
 	glue->peer_count = peer_count;
 	memcpy(glue->peers, peers, sizeof(PgRaftPeerConfig) * (size_t) peer_count);
+	glue->election_timeout_ms = election_timeout_ms;
+	glue->heartbeat_ms = heartbeat_ms;
 	glue->last_in_recovery = RecoveryInProgress();
 
 	for (int i = 0; i < peer_count; i++)
@@ -565,10 +573,47 @@ pg_raft_glue_on_frame(int sender_id,
 }
 
 static void
+trigger_fence(PgRaftGlue *glue, const char *reason, int64_t now_ms)
+{
+	PgRaftFenceMode mode = (PgRaftFenceMode) pg_raft_fence_mode;
+	const char *action = (mode == PG_RAFT_FENCE_READ_ONLY)
+		? "fence:read_only"
+		: "fence:shutdown";
+	char		errbuf[PG_RAFT_MSG_MAX];
+
+	glue->fenced = true;
+	errbuf[0] = '\0';
+
+	/* Publish fence action to shmem & status.json before shutting down postmaster. */
+	strlcpy(glue->last_action, action, sizeof(glue->last_action));
+	strlcpy(glue->last_error, "", sizeof(glue->last_error));
+	publish_state(glue, now_ms);
+
+	if (!pg_raft_fence_primary(mode, reason, errbuf, sizeof(errbuf)))
+		pg_raft_glue_set_action(glue, action, errbuf);
+}
+
+static int64_t
+leader_lease_ms(const PgRaftGlue *glue)
+{
+	int64_t		lease = ((int64_t) glue->election_timeout_ms * 2) / 3;
+	int64_t		min_lease = (int64_t) glue->heartbeat_ms * 3;
+
+	if (lease < min_lease)
+		lease = min_lease;
+	if (lease >= glue->election_timeout_ms)
+		lease = glue->election_timeout_ms - 50;
+	if (lease < 100)
+		lease = 100;
+	return lease;
+}
+
+static void
 reconcile_pg_role(PgRaftGlue *glue, int64_t now_ms)
 {
 	PgRaftRole	role = pg_raft_core_role(glue->core);
 	uint64_t	term = pg_raft_core_term(glue->core);
+	int32_t		leader_id = pg_raft_core_leader_id(glue->core);
 	bool		in_rec = RecoveryInProgress();
 	char		errbuf[PG_RAFT_MSG_MAX];
 	char		actionbuf[PG_RAFT_MSG_MAX];
@@ -581,6 +626,28 @@ reconcile_pg_role(PgRaftGlue *glue, int64_t now_ms)
 
 	if (role == PG_RAFT_ROLE_LEADER)
 	{
+		int64_t		lease = leader_lease_ms(glue);
+
+		glue->was_ever_leader = true;
+
+		/*
+		 * Leader lease guard: if quorum has not acknowledged AppendEntries
+		 * within lease (< election_timeout_ms), step down and fence BEFORE
+		 * the majority partition can elect a new primary.
+		 */
+		if (!pg_raft_core_quorum_alive(glue->core, now_ms, lease))
+		{
+			ereport(WARNING,
+					(errmsg("pg_raft: node %d lost quorum lease (%lld ms) in term %llu; stepping down",
+							glue->self_id,
+							(long long) lease,
+							(unsigned long long) term)));
+			pg_raft_core_step_down(glue->core, now_ms);
+			if (!in_rec && !glue->fenced)
+				trigger_fence(glue, "leader_lease_expired", now_ms);
+			return;
+		}
+
 		if (glue->proposed_primary_term != term)
 		{
 			PgRaftCommand cmd;
@@ -616,13 +683,39 @@ reconcile_pg_role(PgRaftGlue *glue, int64_t now_ms)
 						pg_raft_glue_set_action(glue, "promote_failed", errbuf);
 				}
 			}
-			else if (strcmp(glue->last_action, "primary") != 0)
+			else if (glue->fenced || strcmp(glue->last_action, "primary") != 0)
 			{
+				char		conf_buf[256];
+
+				glue->fenced = false;
 				glue->following_leader_id = 0;
-				pg_raft_glue_set_action(glue, "primary", "");
+				snprintf(conf_buf, sizeof(conf_buf),
+						 "# Managed by pg_raft (primary, term %llu)\n",
+						 (unsigned long long) term);
+				errbuf[0] = '\0';
+				(void) pg_raft_write_managed_conf(conf_buf, true, errbuf, sizeof(errbuf));
+				pg_raft_glue_set_action(glue, "primary", errbuf);
 			}
 		}
 		return;
+	}
+
+	/*
+	 * Non-leader running as a writable primary: fence if we stepped down from
+	 * leadership or if another Raft leader is active.
+	 */
+	if (!in_rec && !glue->fenced)
+	{
+		if (glue->was_ever_leader)
+		{
+			trigger_fence(glue, "stepped_down", now_ms);
+			return;
+		}
+		if (leader_id != 0 && leader_id != glue->self_id)
+		{
+			trigger_fence(glue, "other_leader_active", now_ms);
+			return;
+		}
 	}
 
 	if (role == PG_RAFT_ROLE_FOLLOWER &&
@@ -678,7 +771,11 @@ pg_raft_glue_reload_timings(PgRaftGlue *glue,
 							int heartbeat_ms)
 {
 	if (glue != NULL && glue->core != NULL)
+	{
+		glue->election_timeout_ms = election_timeout_ms;
+		glue->heartbeat_ms = heartbeat_ms;
 		pg_raft_core_set_timings(glue->core, election_timeout_ms, heartbeat_ms);
+	}
 }
 
 PgRaftCore *

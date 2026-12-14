@@ -9,6 +9,7 @@ extern char *pg_raft_state_dir;
 extern int	pg_raft_election_timeout_ms;
 extern int	pg_raft_heartbeat_ms;
 extern char *pg_raft_replication_conninfo;
+extern int	pg_raft_fence_mode;
 
 /*
  * Register all pg_raft.* GUC parameters with PostgreSQL.

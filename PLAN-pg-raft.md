@@ -98,13 +98,13 @@ config and raft state are bind-mounted from `./cluster/...` so they can be inspe
   - [x] `test_failover.py`: `docker kill` leader -> new leader promoted, remaining standby streams from it, writes on new primary replicate
 - Done when: failover test passes repeatedly (e.g. 10 iterations); `cluster/nodeN/conf/pg_raft.conf` shows the new upstream.
 
-### Phase 6: Fencing (no split-brain) [STATUS: TODO]
+### Phase 6: Fencing (no split-brain) [STATUS: DONE]
 - Goal: a primary that is not the Raft leader, or lost quorum, stops accepting writes.
 - Tasks:
-  - [ ] Leader lease: leader steps down if no quorum ack within lease (< election timeout)
-  - [ ] `fence`: on step-down while `!RecoveryInProgress()` -> request fast shutdown of the postmaster (container restarts into rejoin path); GUC `pg_raft.fence_mode` enum (`shutdown` default, `read_only` = force `default_transaction_read_only` + terminate client backends)
-  - [ ] `scripts/partition.sh <node>` (docker network disconnect/connect)
-  - [ ] `test_partition.py`: isolate leader -> it fences within lease timeout, majority side elects/promotes new leader, at most one writable node at any sample
+  - [x] Leader lease: leader steps down if no quorum ack within lease (< election timeout)
+  - [x] `fence`: on step-down while `!RecoveryInProgress()` -> request fast shutdown of the postmaster (container restarts into rejoin path); GUC `pg_raft.fence_mode` enum (`shutdown` default, `read_only` = force `default_transaction_read_only` + terminate client backends)
+  - [x] `scripts/partition.sh <node>` (docker network disconnect/connect)
+  - [x] `test_partition.py`: isolate leader -> it fences within lease timeout, majority side elects/promotes new leader, at most one writable node at any sample
 - Done when: partition test passes; no point in time with two writable primaries.
 
 ### Phase 7: Automatic rejoin of the old leader [STATUS: TODO]
