@@ -166,18 +166,64 @@ pg_raft_write_managed_conf(const char *content,
 }
 
 bool
-pg_raft_action_promote(uint64_t term, char *errbuf, size_t errbuf_len)
+pg_raft_action_configure_primary(int self_id,
+								 const PgRaftPeerConfig *peers,
+								 int peer_count,
+								 PgRaftSyncMode sync_mode,
+								 uint64_t term,
+								 bool reload_postmaster,
+								 char *errbuf,
+								 size_t errbuf_len)
 {
-	char		conf_buf[256];
+	char		sync_names[512];
+	char		conf_buf[768];
+
+	if (sync_mode == PG_RAFT_SYNC_QUORUM)
+	{
+		if (!pg_raft_format_sync_standby_names(self_id, peers, peer_count,
+											   sync_names, sizeof(sync_names)))
+		{
+			set_err(errbuf, errbuf_len, "failed to format synchronous_standby_names");
+			return false;
+		}
+		snprintf(conf_buf, sizeof(conf_buf),
+				 "# Managed by pg_raft (primary, term %llu, sync_mode=quorum)\n"
+				 "synchronous_standby_names = '%s'\n"
+				 "synchronous_commit = on\n",
+				 (unsigned long long) term,
+				 sync_names);
+	}
+	else
+	{
+		snprintf(conf_buf, sizeof(conf_buf),
+				 "# Managed by pg_raft (primary, term %llu, sync_mode=off)\n"
+				 "synchronous_standby_names = ''\n",
+				 (unsigned long long) term);
+	}
+
+	return pg_raft_write_managed_conf(conf_buf, reload_postmaster, errbuf, errbuf_len);
+}
+
+bool
+pg_raft_action_promote(int self_id,
+					   const PgRaftPeerConfig *peers,
+					   int peer_count,
+					   PgRaftSyncMode sync_mode,
+					   uint64_t term,
+					   char *errbuf,
+					   size_t errbuf_len)
+{
 	int			spi_rc;
 	bool		ok = true;
 
-	snprintf(conf_buf, sizeof(conf_buf),
-			 "# Managed by pg_raft (primary, term %llu)\n",
-			 (unsigned long long) term);
-
-	if (!pg_raft_write_managed_conf(conf_buf, false, errbuf, errbuf_len))
-		ereport(WARNING, (errmsg("pg_raft: could not clear pg_raft.conf before promote: %s", errbuf)));
+	/*
+	 * Configure primary settings (including synchronous_standby_names in quorum
+	 * mode) and reload before pg_promote so the new primary never opens for
+	 * async writes when quorum sync mode is enabled.
+	 */
+	if (!pg_raft_action_configure_primary(self_id, peers, peer_count, sync_mode,
+										  term, true, errbuf, errbuf_len))
+		ereport(WARNING, (errmsg("pg_raft: could not write primary pg_raft.conf before promote: %s", errbuf)));
 
 	SetCurrentStatementStartTimestamp();
 	StartTransactionCommand();

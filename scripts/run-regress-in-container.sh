@@ -44,6 +44,9 @@ gcc -Wall -Wextra -Werror -Isrc test/unit/raft_cmd_test.c src/raft_cmd.c -o /tmp
 gcc -Wall -Wextra -Werror -Isrc test/unit/http_test.c src/http_route.c -o /tmp/http_test
 /tmp/http_test
 
+gcc -Wall -Wextra -Werror -Isrc test/unit/sync_mode_test.c src/sync_mode.c -o /tmp/sync_mode_test
+/tmp/sync_mode_test
+
 rm -rf "$PGDATA_DIR" "$STATE_DIR"
 mkdir -p "$PGDATA_DIR" "$STATE_DIR"
 chown -R postgres:postgres "$PGDATA_DIR" "$STATE_DIR" /build

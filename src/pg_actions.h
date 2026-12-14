@@ -5,14 +5,34 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "peer_config.h"
+#include "sync_mode.h"
+
+/*
+ * Write primary-mode pg_raft.conf (setting synchronous_standby_names according
+ * to sync_mode) and optionally signal postmaster with SIGHUP.
+ */
+bool		pg_raft_action_configure_primary(int self_id,
+											 const PgRaftPeerConfig *peers,
+											 int peer_count,
+											 PgRaftSyncMode sync_mode,
+											 uint64_t term,
+											 bool reload_postmaster,
+											 char *errbuf,
+											 size_t errbuf_len);
+
 /*
  * Trigger PostgreSQL standby promotion via SPI (`SELECT pg_promote(false)`).
- * Also clears standby-specific lines from pg_raft.conf so the promoted primary
- * holds clean config.
+ * Also writes primary-mode pg_raft.conf (including synchronous_standby_names
+ * when sync_mode == PG_RAFT_SYNC_QUORUM) before promotion.
  *
  * Returns true if pg_promote() was invoked without error.
  */
-bool		pg_raft_action_promote(uint64_t term,
+bool		pg_raft_action_promote(int self_id,
+								   const PgRaftPeerConfig *peers,
+								   int peer_count,
+								   PgRaftSyncMode sync_mode,
+								   uint64_t term,
 								   char *errbuf,
 								   size_t errbuf_len);
 

@@ -7,6 +7,7 @@ OBJS = \
 	src/dns.o \
 	src/storage.o \
 	src/wal_position.o \
+	src/sync_mode.o \
 	src/raft_cmd.o \
 	src/raft_core.o \
 	src/shmem.o \

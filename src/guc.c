@@ -6,6 +6,7 @@
 #include "guc.h"
 #include "peer_config.h"
 #include "pg_raft.h"
+#include "sync_mode.h"
 
 int			pg_raft_node_id = 0;
 char	   *pg_raft_peers_str = NULL;
@@ -16,10 +17,17 @@ int			pg_raft_election_timeout_ms = PG_RAFT_DEFAULT_ELECTION_TIMEOUT_MS;
 int			pg_raft_heartbeat_ms = PG_RAFT_DEFAULT_HEARTBEAT_MS;
 char	   *pg_raft_replication_conninfo = NULL;
 int			pg_raft_fence_mode = PG_RAFT_FENCE_SHUTDOWN;
+int			pg_raft_sync_mode = PG_RAFT_SYNC_OFF;
 
 static const struct config_enum_entry fence_mode_options[] = {
 	{"shutdown", PG_RAFT_FENCE_SHUTDOWN, false},
 	{"read_only", PG_RAFT_FENCE_READ_ONLY, false},
+	{NULL, 0, false}
+};
+
+static const struct config_enum_entry sync_mode_options[] = {
+	{"off", PG_RAFT_SYNC_OFF, false},
+	{"quorum", PG_RAFT_SYNC_QUORUM, false},
 	{NULL, 0, false}
 };
 
@@ -183,6 +191,18 @@ pg_raft_register_gucs(void)
 							 &pg_raft_fence_mode,
 							 PG_RAFT_FENCE_SHUTDOWN,
 							 fence_mode_options,
+							 PGC_SIGHUP,
+							 0,
+							 NULL,
+							 NULL,
+							 NULL);
+
+	DefineCustomEnumVariable("pg_raft.sync_mode",
+							 "Synchronous replication durability guard (off or quorum).",
+							 NULL,
+							 &pg_raft_sync_mode,
+							 PG_RAFT_SYNC_OFF,
+							 sync_mode_options,
 							 PGC_SIGHUP,
 							 0,
 							 NULL,

@@ -124,12 +124,12 @@ config and raft state are bind-mounted from `./cluster/...` so they can be inspe
   - [x] `test_routing.py`: continuous writes via `:5000` across a failover; downtime bounded (e.g. < 10s)
 - Done when: routing test passes; `psql -h localhost -p 5000` always lands on `pg_is_in_recovery() = false`.
 
-### Phase 9: Optional synchronous replication guard [STATUS: TODO]
+### Phase 9: Optional synchronous replication guard [STATUS: DONE]
 - Goal: no acknowledged-commit loss on failover when enabled.
 - Tasks:
-  - [ ] GUC `pg_raft.sync_mode` enum (`off`, `quorum`); leader manages `synchronous_standby_names = 'ANY 1 (...)'` in `pg_raft.conf`
-  - [ ] Vote rule tightened so a sync standby is always electable
-  - [ ] `test_durability.py`: commit counter via `:5000`, kill leader, every acknowledged row present on new primary
+  - [x] GUC `pg_raft.sync_mode` enum (`off`, `quorum`); leader manages `synchronous_standby_names = 'ANY 1 (...)'` in `pg_raft.conf`
+  - [x] Vote rule tightened so a sync standby is always electable
+  - [x] `test_durability.py`: commit counter via `:5000`, kill leader, every acknowledged row present on new primary
 - Done when: durability test passes with `quorum`; `off` still passes earlier tests.
 
 ### Phase 10: Docs and soak test [STATUS: TODO]

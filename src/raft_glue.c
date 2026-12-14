@@ -5,6 +5,7 @@
 
 #include "access/xlog.h"
 #include "access/xlogrecovery.h"
+#include "replication/walreceiver.h"
 
 #include "fence.h"
 #include "guc.h"
@@ -13,6 +14,7 @@
 #include "raft_glue.h"
 #include "shmem.h"
 #include "storage.h"
+#include "sync_mode.h"
 #include "wal_position.h"
 
 #define PG_RAFT_STATUS_FLUSH_MS 1000
@@ -36,6 +38,7 @@ struct PgRaftGlue
 	bool		last_in_recovery;
 	bool		was_ever_leader;
 	bool		fenced;
+	int			applied_sync_mode;
 	uint64_t	proposed_primary_term;
 	int32_t		committed_primary_id;
 	uint64_t	committed_primary_term;
@@ -309,9 +312,31 @@ read_local_wal_position(PgRaftWalPosition *out)
 	}
 	else
 	{
+		TimeLineID	replay_tli = 0;
+		XLogRecPtr	replay_lsn = GetXLogReplayRecPtr(&replay_tli);
+
 		out->is_primary = false;
-		out->lsn = (uint64_t) GetXLogReplayRecPtr(&tli);
-		out->timeline = (uint32_t) tli;
+		out->lsn = (uint64_t) replay_lsn;
+		out->timeline = (uint32_t) replay_tli;
+
+		/*
+		 * In quorum sync mode, synchronous_commit='on' guarantees committed WAL
+		 * is flushed to disk on a sync standby (even if replay lags slightly).
+		 * Compare the higher of flush and replay LSN so sync standbys are always
+		 * electable and cannot be outvoted by a standby missing flushed WAL.
+		 */
+		if (pg_raft_sync_mode == PG_RAFT_SYNC_QUORUM)
+		{
+			TimeLineID	recv_tli = 0;
+			XLogRecPtr	flush_lsn = GetWalRcvFlushRecPtr(NULL, &recv_tli);
+
+			if (recv_tli > replay_tli ||
+				(recv_tli == replay_tli && flush_lsn > replay_lsn))
+			{
+				out->timeline = (uint32_t) recv_tli;
+				out->lsn = (uint64_t) flush_lsn;
+			}
+		}
 	}
 }
 
@@ -407,6 +432,7 @@ pg_raft_glue_create(int self_id,
 	glue->election_timeout_ms = election_timeout_ms;
 	glue->heartbeat_ms = heartbeat_ms;
 	glue->last_in_recovery = RecoveryInProgress();
+	glue->applied_sync_mode = -1;
 
 	for (int i = 0; i < peer_count; i++)
 		peer_ids[i] = peers[i].node_id;
@@ -677,24 +703,46 @@ reconcile_pg_role(PgRaftGlue *glue, int64_t now_ms)
 					errbuf[0] = '\0';
 					glue->promote_requested_term = term;
 					glue->promote_requested_ms = now_ms;
-					if (pg_raft_action_promote(term, errbuf, sizeof(errbuf)))
+					if (pg_raft_action_promote(glue->self_id,
+											   glue->peers,
+											   glue->peer_count,
+											   (PgRaftSyncMode) pg_raft_sync_mode,
+											   term,
+											   errbuf,
+											   sizeof(errbuf)))
+					{
+						glue->applied_sync_mode = pg_raft_sync_mode;
 						pg_raft_glue_set_action(glue, "promote", "");
+					}
 					else
+					{
 						pg_raft_glue_set_action(glue, "promote_failed", errbuf);
+					}
 				}
 			}
-			else if (glue->fenced || strcmp(glue->last_action, "primary") != 0)
+			else if (glue->fenced ||
+					 glue->applied_sync_mode != pg_raft_sync_mode ||
+					 strcmp(glue->last_action, "primary") != 0)
 			{
-				char		conf_buf[256];
-
 				glue->fenced = false;
 				glue->following_leader_id = 0;
-				snprintf(conf_buf, sizeof(conf_buf),
-						 "# Managed by pg_raft (primary, term %llu)\n",
-						 (unsigned long long) term);
 				errbuf[0] = '\0';
-				(void) pg_raft_write_managed_conf(conf_buf, true, errbuf, sizeof(errbuf));
-				pg_raft_glue_set_action(glue, "primary", errbuf);
+				if (pg_raft_action_configure_primary(glue->self_id,
+													 glue->peers,
+													 glue->peer_count,
+													 (PgRaftSyncMode) pg_raft_sync_mode,
+													 term,
+													 true,
+													 errbuf,
+													 sizeof(errbuf)))
+				{
+					glue->applied_sync_mode = pg_raft_sync_mode;
+					pg_raft_glue_set_action(glue, "primary", "");
+				}
+				else
+				{
+					pg_raft_glue_set_action(glue, "primary_conf_failed", errbuf);
+				}
 			}
 		}
 		return;
